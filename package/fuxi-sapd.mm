@@ -1339,6 +1339,15 @@ struct NacService {
                 memcpy(id.volume_uuid, d + 16, sizeof(id.volume_uuid));
                 id.volume_uuid[6] = (uint8_t)((id.volume_uuid[6] & 0x0Fu) | 0x40u);
                 id.volume_uuid[8] = (uint8_t)((id.volume_uuid[8] & 0x3Fu) | 0x80u);
+                uint8_t *smc_dsts[5] = {
+                    id.iopower_gq, id.iopower_fyp, id.iopower_kbj, id.iopower_oyc, id.iopower_abk
+                };
+                for (int si = 0; si < 5; ++si) {
+                    std::string sseed = seed + ":smc" + std::to_string(si);
+                    uint8_t sd[CC_SHA256_DIGEST_LENGTH];
+                    CC_SHA256(sseed.data(), (CC_LONG)sseed.size(), sd);
+                    memcpy(smc_dsts[si], sd, 17u);
+                }
                 src_out = "state.json";
             }
         }

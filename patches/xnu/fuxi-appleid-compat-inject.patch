@@ -4,7 +4,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 index 2467b24..a7f393b 100644
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -2044,6 +2044,81 @@ grade:
+@@ -2044,6 +2044,83 @@ grade:
  	}
  #endif
  
@@ -64,6 +64,8 @@ index 2467b24..a7f393b 100644
 +							"/familycircled",
 +							"/cloudd",
 +							"/cdpd",
++							"/appleaccountd",
++							"/Family.app/Family",
 +							"/Setup.app/Setup",
 +							"/PurpleBuddy",
 +							"/installd",

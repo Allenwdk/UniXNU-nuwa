@@ -231,13 +231,32 @@ static void nac_fill_random(fuxi_nac_engine_t *eng, uint8_t *buf, size_t len) {
 
 void fuxi_nac_identity_default(fuxi_nac_identity_t *id) {
     /* Genuine Apple OUI (3C:22:FB) + MacBookPro13,3 aligned with fuxi-anisetted (Mac OS X 26.6 / 25F84).
-     * Omit fake IOPower SMC attestation keys by default (FUXI_NAC_FLAG_NO_SMC) so Apple's
-     * setup.icloud.com does not reject synthetic SMC digests with HTTP 409 reason=3001. */
+     * OS X 10.9 AOSKit NACInit requires all 5 IOPower SMC keys to be present (omitting them returns -44006). */
     static const uint8_t kMac[6]  = {0x3C, 0x22, 0xFB, 0x4A, 0x81, 0x6E};
     static const uint8_t kRom[6]  = {0x3C, 0x22, 0xFB, 0x4A, 0x81, 0x6E};
     static const uint8_t kVol[16] = {
         0x7B, 0x4E, 0x8A, 0x12, 0x3C, 0x5D, 0x49, 0xF0,
         0x9E, 0x2A, 0x6B, 0x8C, 0x1D, 0x3F, 0x50, 0x79
+    };
+    static const uint8_t kGq[17] = {
+        0x4A, 0x7C, 0x91, 0x2E, 0x58, 0xB3, 0x0D, 0xE6,
+        0x83, 0x19, 0xF4, 0x6B, 0xC2, 0x35, 0xA8, 0x71, 0x1E
+    };
+    static const uint8_t kFyp[17] = {
+        0x92, 0x3F, 0xC4, 0x18, 0x6D, 0xE1, 0x54, 0xA9,
+        0x07, 0xB6, 0x2C, 0x8F, 0xD3, 0x41, 0x7E, 0x5B, 0x29
+    };
+    static const uint8_t kKbj[17] = {
+        0xD7, 0x14, 0x8B, 0x62, 0xF9, 0x30, 0xA5, 0x4E,
+        0xC8, 0x53, 0x1D, 0xE2, 0x76, 0x9A, 0x0B, 0x4C, 0x37
+    };
+    static const uint8_t kOyc[17] = {
+        0x63, 0xE8, 0x25, 0xB1, 0x09, 0x74, 0xDC, 0x3A,
+        0x8F, 0x42, 0xA6, 0x17, 0x5E, 0xC9, 0x81, 0x2D, 0x44
+    };
+    static const uint8_t kAbk[17] = {
+        0xB5, 0x49, 0x1F, 0x82, 0xE3, 0x6C, 0x28, 0xD1,
+        0x5A, 0x97, 0x3E, 0x04, 0xC6, 0x7B, 0xF2, 0x18, 0x53
     };
     if (!id) return;
     memset(id, 0, sizeof(*id));
@@ -249,10 +268,15 @@ void fuxi_nac_identity_default(fuxi_nac_identity_t *id) {
     snprintf(id->os_version, sizeof(id->os_version), "%s", "25F84");
     snprintf(id->os_release, sizeof(id->os_release), "%s", "25.6.0");
     id->os_revision = 199506U;
-    id->flags = FUXI_NAC_FLAG_NO_SMC;
+    id->flags = 0U;
     memcpy(id->mac_address, kMac, sizeof(kMac));
     memcpy(id->efi_rom, kRom, sizeof(kRom));
     memcpy(id->volume_uuid, kVol, sizeof(kVol));
+    memcpy(id->iopower_gq, kGq, sizeof(kGq));
+    memcpy(id->iopower_fyp, kFyp, sizeof(kFyp));
+    memcpy(id->iopower_kbj, kKbj, sizeof(kKbj));
+    memcpy(id->iopower_oyc, kOyc, sizeof(kOyc));
+    memcpy(id->iopower_abk, kAbk, sizeof(kAbk));
 }
 
 /* ==================== Coalescing Guest Heap Allocator ==================== */

@@ -40,9 +40,9 @@ static const char *const kDefaultProcesses[] = {
     "cameracaptured", "Camera", "Photos", "MobileSlideShow", "assetsd", "Files", "Weather", "weatherd", "backboardd", "SpringBoard",
     "AppStore", "appstored", "itunesstored", "jetpackassetd",
     "Music", "amsengagementd", "storekitd", "itunescloudd",
-    "Journal", "Podcasts", "MobileStore", "Freeform", "Translate",
+    "Journal", "Podcasts", "MobileStore", "Freeform", "Translate", "translationd", "mobileassetd",
     "Setup", "budd", "mobileactivationd", "purplebuddy",
-    "akd", "Preferences", "accountsd", "appleaccountd", "familycircled", "cdpd", "cloudd",
+    "akd", "Preferences", "accountsd", "appleaccountd", "familycircled", "Family", "cdpd", "cloudd",
     "amsaccountsd", "adid", "absd", "fuxi-anisetted", "fuxi-sapd", "installd", "fairplayd.H2",
 };
 static char gProcesses[64][48];

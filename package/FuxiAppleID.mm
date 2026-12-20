@@ -350,6 +350,7 @@ static BOOL fuxi_proc_wants_icloud_align(void) {
     if (!p) return NO;
     return !strcmp(p, "akd") || !strcmp(p, "accountsd") ||
            !strcmp(p, "appleaccountd") || !strcmp(p, "Preferences") ||
+           !strcmp(p, "Family") ||
            !strcmp(p, "ind") || !strcmp(p, "familycircled") || !strcmp(p, "cloudd") ||
            !strcmp(p, "cdpd") || !strcmp(p, "Setup") || !strcmp(p, "PurpleBuddy");
 }
@@ -357,7 +358,8 @@ static BOOL fuxi_proc_wants_icloud_align(void) {
 static BOOL fuxi_host_is_icloud(NSString *host) {
     if (!host || host.length == 0) return NO;
     NSString *lh = host.lowercaseString;
-    return [lh isEqualToString:@"icloud.com"] || [lh hasSuffix:@".icloud.com"];
+    return [lh isEqualToString:@"icloud.com"] || [lh hasSuffix:@".icloud.com"] ||
+           [lh isEqualToString:@"icloud.com.cn"] || [lh hasSuffix:@".icloud.com.cn"];
 }
 
 static BOOL fuxi_host_is_gsa(NSString *host, NSString *urlStr) {
@@ -679,6 +681,39 @@ static void fuxi_aa_signer_sig_for_data(id self, SEL _cmd, NSData *data, void (^
         os_log_error(gLog, "FuxiAppleID: AAAbsintheSigner NAC signed %lu bytes (hex=%{public}s) -> sigLen=%lu type=0x%02x src=%{public}s",
                (unsigned long)copy.length, inPreview, (unsigned long)sig.length, sigType, src);
         if (completion) completion(sig, nil);
+    });
+}
+
+static IMP gOrigAkAbsintheSig, gOrigAkAbsintheSigComp;
+static BOOL gHookedAkAbsintheSig, gHookedAkAbsintheSigComp;
+
+static NSString *fuxi_ak_absinthe_sig_for_req(id self, SEL _cmd, NSURLRequest *req) {
+    (void)self;
+    (void)_cmd;
+    NSData *body = (req && req.HTTPBody.length > 0) ? [req.HTTPBody copy] : [NSData data];
+    const char *src = "none";
+    NSData *sig = fuxi_relay_absinthe_sign(body, &src);
+    NSString *b64 = (sig.length > 0) ? [sig base64EncodedStringWithOptions:0] : nil;
+    unsigned sigType = (sig.length > 0) ? ((const uint8_t *)sig.bytes)[0] : 0u;
+    os_log_error(gLog, "FuxiAppleID: AKAbsintheSigner(sync) signed %lu bytes -> b64Len=%lu type=0x%02x src=%{public}s url=%{public}@",
+                 (unsigned long)body.length, (unsigned long)b64.length, sigType, src, req.URL.absoluteString ?: @"");
+    return b64;
+}
+
+static void fuxi_ak_absinthe_sig_for_req_comp(id self, SEL _cmd, NSURLRequest *req, void (^completion)(NSString *sig, NSError *err)) {
+    (void)self;
+    (void)_cmd;
+    NSData *body = (req && req.HTTPBody.length > 0) ? [req.HTTPBody copy] : [NSData data];
+    NSString *urlStr = req.URL.absoluteString ?: @"";
+    void (^cb)(NSString *, NSError *) = completion ? [completion copy] : nil;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        const char *src = "none";
+        NSData *sig = fuxi_relay_absinthe_sign(body, &src);
+        NSString *b64 = (sig.length > 0) ? [sig base64EncodedStringWithOptions:0] : nil;
+        unsigned sigType = (sig.length > 0) ? ((const uint8_t *)sig.bytes)[0] : 0u;
+        os_log_error(gLog, "FuxiAppleID: AKAbsintheSigner(async) signed %lu bytes -> b64Len=%lu type=0x%02x src=%{public}s url=%{public}@",
+                     (unsigned long)body.length, (unsigned long)b64.length, sigType, src, urlStr);
+        if (cb) cb(b64, nil);
     });
 }
 
@@ -2865,6 +2900,9 @@ static void fuxi_install_hooks(void) {
     if (gRoles & kRoleAbsinthe) {
         Class signer = objc_getClass("AAAbsintheSigner");
         fuxi_swizzle(signer, "signatureForData:completion:", (IMP)fuxi_aa_signer_sig_for_data, &gOrigAaSigner, &gHookedAaSigner, "-[AAAbsintheSigner signatureForData:completion:]");
+        Class akAbsinthe = objc_getClass("AKAbsintheSigner");
+        fuxi_swizzle(akAbsinthe, "signatureForURLRequest:", (IMP)fuxi_ak_absinthe_sig_for_req, &gOrigAkAbsintheSig, &gHookedAkAbsintheSig, "-[AKAbsintheSigner signatureForURLRequest:]");
+        fuxi_swizzle(akAbsinthe, "signatureForURLRequest:completionHandler:", (IMP)fuxi_ak_absinthe_sig_for_req_comp, &gOrigAkAbsintheSigComp, &gHookedAkAbsintheSigComp, "-[AKAbsintheSigner signatureForURLRequest:completionHandler:]");
         Class devInfo = objc_getClass("AADeviceInfo");
         fuxi_swizzle(devInfo, "serialNumber", (IMP)fuxi_aa_serial_number, &gOrigAaSerial, &gHookedAaSerial, "-[AADeviceInfo serialNumber]");
         Class aaResp = objc_getClass("AAResponse");
@@ -3707,7 +3745,7 @@ __attribute__((constructor)) static void fuxi_appleid_init(void) {
     if (!strcmp(prog, "mobileactivationd")) {
         gRoles = kRoleActivation;
     } else if (!strcmp(prog, "akd")) {
-        gRoles = kRoleKeychain | kRoleAnisette;
+        gRoles = kRoleKeychain | kRoleAbsinthe | kRoleAnisette;
         fuxi_install_akd_aps_hook();
     } else if (!strcmp(prog, "accountsd")) {
         gRoles = kRoleKeychain | kRoleAbsinthe | kRoleBagShim | kRoleFairPlayUA | kRoleAnisette | kRoleMescal | kRoleStoreCatalog;
@@ -3720,7 +3758,7 @@ __attribute__((constructor)) static void fuxi_appleid_init(void) {
         gRoles = kRoleKeychain | kRoleBagShim | kRoleFairPlayUA | kRoleAnisette | kRoleMescal | kRoleStoreCatalog;
     } else if (!strcmp(prog, "appleaccountd")) {
         gRoles = kRoleKeychain | kRoleAbsinthe | kRoleAnisette;
-    } else if (!strcmp(prog, "Preferences")) {
+    } else if (!strcmp(prog, "Preferences") || !strcmp(prog, "Family")) {
         gRoles = kRoleKeychain | kRoleAbsinthe | kRoleFairPlayUA | kRoleAnisette | kRoleMescal;
     } else if (!strcmp(prog, "Weather") || !strcmp(prog, "weatherd") || !strcmp(prog, "WeatherWidget") ||
                !strcmp(prog, "Stocks") || !strcmp(prog, "StocksWidget")) {
