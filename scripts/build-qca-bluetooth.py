@@ -76,7 +76,7 @@ def main():
             soc,
             tree / 'kits/ArmSmmu4K',
         )]
-        cc += ['-Wno-sign-compare', '-Os']
+        cc += ['-Wno-sign-compare', '-Oz']
         (out / (source.stem + '.command.json')).write_text(json.dumps(cc, indent=2) + '\n')
         result = subprocess.run(cc, cwd=cwd, text=True, capture_output=True)
         (out / (source.stem + '.log')).write_text(result.stdout + result.stderr)
