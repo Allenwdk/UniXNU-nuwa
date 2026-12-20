@@ -464,7 +464,8 @@ def main():
     # ADSP + PMIC GLINK Battery + Audio (AdspProbe.cpp default adsp=2; BatteryProbe.cpp; AudioProbe.cpp default audio=3).
     # ShengBattery and ShengAudioService register their IOKit subclasses late between preModLoad and postModLoad.
     adsp_inc = ['-I', pkg, '-Wno-error', '-w']
-    compile_from_record(cxx_rec, pkg / 'AdspProbe.cpp', OUT / 'AdspProbe.o', extra=adsp_inc, is_cpp=True)
+    adsp_oz = adsp_inc + ['-Oz']
+    compile_from_record(cxx_rec, pkg / 'AdspProbe.cpp', OUT / 'AdspProbe.o', extra=adsp_oz, is_cpp=True)
     compile_from_record(cxx_rec, pkg / 'BatteryProbe.cpp', OUT / 'BatteryProbe.o', extra=adsp_inc, is_cpp=True)
     compile_from_record(cxx_rec, pkg / 'ShengBattery.cpp', OUT / 'ShengBattery.o', extra=adsp_inc, is_cpp=True)
     run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
@@ -473,18 +474,18 @@ def main():
     compile_from_record(cxx_rec, pkg / 'ShengAudioService.cpp', OUT / 'ShengAudioService.o', extra=adsp_inc, is_cpp=True)
     run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
          '--globalize-symbol=__GLOBAL__sub_I_ShengAudioService.cpp', OUT / 'ShengAudioService.o', OUT / 'ShengAudioService.late.o'])
-    compile_from_record(cxx_rec, pkg / 'FuxiCamSensorProbe.cpp', OUT / 'FuxiCamSensorProbe.o', extra=adsp_inc, is_cpp=True)
-    compile_from_record(cxx_rec, pkg / 'FuxiCameraProbe.cpp', OUT / 'FuxiCameraProbe.o', extra=adsp_inc, is_cpp=True)
-    compile_from_record(cxx_rec, pkg / 'FuxiCameraService.cpp', OUT / 'FuxiCameraService.o', extra=adsp_inc, is_cpp=True)
+    compile_from_record(cxx_rec, pkg / 'FuxiCamSensorProbe.cpp', OUT / 'FuxiCamSensorProbe.o', extra=adsp_oz, is_cpp=True)
+    compile_from_record(cxx_rec, pkg / 'FuxiCameraProbe.cpp', OUT / 'FuxiCameraProbe.o', extra=adsp_oz, is_cpp=True)
+    compile_from_record(cxx_rec, pkg / 'FuxiCameraService.cpp', OUT / 'FuxiCameraService.o', extra=adsp_oz, is_cpp=True)
     run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
          '--globalize-symbol=__GLOBAL__sub_I_FuxiCameraService.cpp', OUT / 'FuxiCameraService.o', OUT / 'FuxiCameraService.late.o'])
     # SM8550 ADSP/SSC QSH sensors stack (FastRPC reverse file service + QRTR/SSC + AppleSPU 'ashd' UserClient).
-    compile_from_record(cxx_rec, pkg / 'FuxiSensorsRpc.cpp', OUT / 'FuxiSensorsRpc.o', extra=adsp_inc, is_cpp=True)
-    compile_from_record(cxx_rec, pkg / 'FuxiSpuClient.cpp', OUT / 'FuxiSpuClient.o', extra=adsp_inc, is_cpp=True)
+    compile_from_record(cxx_rec, pkg / 'FuxiSensorsRpc.cpp', OUT / 'FuxiSensorsRpc.o', extra=adsp_oz, is_cpp=True)
+    compile_from_record(cxx_rec, pkg / 'FuxiSpuClient.cpp', OUT / 'FuxiSpuClient.o', extra=adsp_oz, is_cpp=True)
     run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
          '--globalize-symbol=__GLOBAL__sub_I_FuxiSpuClient.cpp', OUT / 'FuxiSpuClient.o', OUT / 'FuxiSpuClient.late.o'])
-    compile_from_record(bsd_rec, pkg / 'AdspFirmware.c', OUT / 'AdspFirmware.o', extra=adsp_inc, is_cpp=False)
-    compile_from_record(bsd_rec, pkg / 'fuxi_sensors.c', OUT / 'fuxi_sensors.o', extra=adsp_inc, is_cpp=False)
+    compile_from_record(bsd_rec, pkg / 'AdspFirmware.c', OUT / 'AdspFirmware.o', extra=adsp_oz, is_cpp=False)
+    compile_from_record(bsd_rec, pkg / 'fuxi_sensors.c', OUT / 'fuxi_sensors.o', extra=adsp_oz, is_cpp=False)
     adsp_battery_objects = [
         OUT / 'AdspProbe.o',
         OUT / 'BatteryProbe.o',
@@ -514,7 +515,7 @@ def main():
         cpp = src.suffix == '.cpp'
         dst = OUT / ('gnss_' + src.stem + '.o')
         compile_from_record(cxx_rec if cpp else bsd_rec, src, dst,
-                            extra=adsp_inc + ['-fsanitize-trap=signed-integer-overflow'], is_cpp=cpp)
+                            extra=adsp_oz + ['-fsanitize-trap=signed-integer-overflow'], is_cpp=cpp)
         adsp_battery_objects.append(dst)
     for src in (
         pkg / 'FatVolume.c',
@@ -544,7 +545,7 @@ def main():
         pkg / 'SensorsCompassStub.c',
     ):
         dst = OUT / (src.stem + '.o')
-        compile_from_record(c_rec, src, dst, extra=adsp_inc, is_cpp=False)
+        compile_from_record(c_rec, src, dst, extra=adsp_oz, is_cpp=False)
         adsp_battery_objects.append(dst)
 
     # Video (round 70): sheng's QcomIris (the SM8550 iris VPU, the same block on fuxi), its decoder device and VideoToolbox's

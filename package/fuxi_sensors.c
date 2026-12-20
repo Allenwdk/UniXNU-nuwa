@@ -78,13 +78,6 @@ static int gTestRotActive;
 static FuxiRaiseToWake gRtw;
 static int gRtwReady;
 
-void
-fuxi_sensors_display_power(int on)
-{
-    if (!gRtwReady) return;
-    fuxi_rtw_set_display(&gRtw, on, fs_now_ms(NULL));
-}
-
 static const char kMagBiasDir[] = "/private/var/db";
 static const char kMagBiasPath[] = "/private/var/db/fuxi-mag-bias.bin";
 
@@ -95,6 +88,13 @@ fs_now_ms(void *context)
     uint64_t ns = 0;
     absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
     return ns / 1000000ull;
+}
+
+void
+fuxi_sensors_display_power(int on)
+{
+    if (!gRtwReady) return;
+    fuxi_rtw_set_display(&gRtw, on, fs_now_ms(NULL));
 }
 
 static void

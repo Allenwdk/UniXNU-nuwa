@@ -31,6 +31,7 @@ extern "C" void fuxi_gpu_display_power(bool on);
 extern "C" void fuxi_wifi_display_power(bool on);
 extern "C" void fuxi_touch_display_power(bool on);
 extern "C" void fuxi_sensors_display_power(int on);
+extern "C" void fuxi_gnss_display_power(bool on) __attribute__((weak_import));
 static volatile uint32_t gLastLit = 0x43e;
 static volatile bool gDisplayPowered = true;
 static volatile uint64_t gDisplayOnTs = 0;
@@ -288,6 +289,7 @@ public:
             if (sleepPower) sleepPower->cancelTimeout();
             fuxi_touch_display_power(true);
             fuxi_sensors_display_power(1);
+            if (&fuxi_gnss_display_power) fuxi_gnss_display_power(true);
             fuxi_cpufreq_display_power(true);
             fuxi_gpu_display_power(true);
             fuxi_wifi_display_power(true);
@@ -307,6 +309,7 @@ public:
         } else {
             fuxi_touch_display_power(false);
             fuxi_sensors_display_power(0);
+            if (&fuxi_gnss_display_power) fuxi_gnss_display_power(false);
             // Do not downclock CPU/L3/GPU immediately on DisplayBrightnessFactor=0: keep full clocks until
             // SpringBoard finishes entering powerstate 0 (native_legacy_pm_observed), with a 1500 ms fallback
             // timer so an early wake press never lands in a starved mid-lock window.
@@ -397,6 +400,7 @@ public:
                 if (sleepPower) sleepPower->cancelTimeout();
                 fuxi_touch_display_power(true);
                 fuxi_sensors_display_power(1);
+                if (&fuxi_gnss_display_power) fuxi_gnss_display_power(true);
                 fuxi_cpufreq_display_power(true);
                 fuxi_gpu_display_power(true);
                 fuxi_wifi_display_power(true);
