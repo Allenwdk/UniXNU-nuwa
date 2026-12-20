@@ -42,7 +42,7 @@ static const char *const kDefaultProcesses[] = {
     "Music", "amsengagementd", "storekitd", "itunescloudd",
     "Journal", "Podcasts", "MobileStore", "Freeform", "Translate",
     "Setup", "budd", "mobileactivationd", "purplebuddy",
-    "akd", "Preferences", "accountsd", "appleaccountd",
+    "akd", "Preferences", "accountsd", "appleaccountd", "familycircled", "cdpd", "cloudd",
     "amsaccountsd", "adid", "absd", "fuxi-anisetted", "fuxi-sapd", "installd", "fairplayd.H2",
 };
 static char gProcesses[64][48];

@@ -1173,11 +1173,12 @@ static void nac_plat_log_msg(void * /*ctx*/, const char *msg) {
 static constexpr int64_t kNacSessionTtlMs = 540LL * 1000LL; // 9 minutes
 static NSString *const kNacCertURL    = @"https://setup.icloud.com/setup/qualify/cert?ver=P3.13.0";
 static NSString *const kNacSessionURL = @"https://setup.icloud.com/setup/qualify/session";
-static NSString *const kNacUserAgent  = @"com.apple.iCloudHelper/1.0 (Macintosh; Mac OS X 15.4; 24E263)";
+static NSString *const kNacUserAgent  = @"com.apple.iCloudHelper/1.0 (Macintosh; Mac OS X 26.6; 25F84)";
 
 struct NacService {
     pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
     std::string lib_dir = "/private/var/ngpu/fp-engines";
+    std::string state_dir = "/private/var/db/fuxi-redwood-adi";
     fuxi_nac_engine_t *engine = nullptr;
     uint64_t nac_ctx = 0;
     int64_t  nac_established_ms = 0;
@@ -1261,6 +1262,146 @@ struct NacService {
         return strcmp(out_hex, expected_hex) == 0;
     }
 
+    static bool parse_hex_bytes(const char *hex, uint8_t *out, size_t out_len) {
+        if (!hex || strlen(hex) != out_len * 2u) return false;
+        auto nib = [](char c) -> int {
+            if (c >= '0' && c <= '9') return c - '0';
+            if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+            if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+            return -1;
+        };
+        for (size_t i = 0; i < out_len; ++i) {
+            int hi = nib(hex[i * 2u]);
+            int lo = nib(hex[i * 2u + 1u]);
+            if (hi < 0 || lo < 0) return false;
+            out[i] = (uint8_t)((hi << 4) | lo);
+        }
+        return true;
+    }
+
+    static NSDictionary *read_json_dict(const std::string &path) {
+        std::vector<uint8_t> raw;
+        if (!read_file_bytes(path, 65536u, raw)) return nil;
+        NSData *data = [NSData dataWithBytes:raw.data() length:raw.size()];
+        id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        return [obj isKindOfClass:NSDictionary.class] ? (NSDictionary *)obj : nil;
+    }
+
+    static void copy_json_str(NSDictionary *d, NSString *key, char *dst, size_t dst_sz, size_t min_len) {
+        id v = d[key];
+        if (![v isKindOfClass:NSString.class]) return;
+        const char *s = [(NSString *)v UTF8String];
+        if (!s || strlen(s) < min_len || strlen(s) >= dst_sz) return;
+        snprintf(dst, dst_sz, "%s", s);
+    }
+
+    void load_identity(fuxi_nac_identity_t &id, std::string &src_out) const {
+        fuxi_nac_identity_default(&id);
+        src_out = "default";
+
+        // 1. Align NAC identity with fuxi-anisetted's provisioned state.json
+        //    so IOPlatformUUID == X-Mme-Device-Id and serial/MLB/MAC are per-device.
+        NSDictionary *st = read_json_dict(state_dir + "/state.json");
+        if (st) {
+            NSString *devId = [st[@"device_id"] isKindOfClass:NSString.class] ? st[@"device_id"] : nil;
+            NSString *hwHex = [st[@"hw_hex"] isKindOfClass:NSString.class] ? st[@"hw_hex"] : nil;
+            if (devId.length >= 16 && devId.length < sizeof(id.platform_uuid)) {
+                snprintf(id.platform_uuid, sizeof(id.platform_uuid), "%s", devId.UTF8String);
+            }
+            std::string seed;
+            if (hwHex.length > 0) seed += hwHex.UTF8String;
+            seed += ":";
+            if (devId.length > 0) seed += devId.UTF8String;
+            if (seed.size() > 1u) {
+                uint8_t d[CC_SHA256_DIGEST_LENGTH];
+                CC_SHA256(seed.data(), (CC_LONG)seed.size(), d);
+                static const char kB34[] = "0123456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+                static const char kWk[]  = "123456789CDFGHJKLMNPQRSTVW";
+                char yr_ser = (d[0] & 1u) ? 'T' : 'S';
+                char wk_ser = kWk[d[1] % 26u];
+                snprintf(id.serial_number, sizeof(id.serial_number), "C02%c%c%c%c%cGTFM",
+                         yr_ser, wk_ser,
+                         kB34[d[2] % 34u], kB34[d[3] % 34u], kB34[d[4] % 34u]);
+                char yr_mlb = (yr_ser == 'T') ? '7' : '6';
+                unsigned wk_mlb = 1u + (d[1] % 52u);
+                snprintf(id.mlb, sizeof(id.mlb), "C02%c%02u%c%c%c%c%cGTFM%c%c",
+                         yr_mlb, wk_mlb,
+                         kB34[d[5] % 34u], kB34[d[6] % 34u], kB34[d[7] % 34u],
+                         kB34[d[8] % 34u], kB34[d[9] % 34u],
+                         kB34[d[10] % 34u], kB34[d[11] % 34u]);
+                id.mac_address[0] = 0x3C;
+                id.mac_address[1] = 0x22;
+                id.mac_address[2] = 0xFB;
+                id.mac_address[3] = d[12];
+                id.mac_address[4] = d[13];
+                id.mac_address[5] = d[14];
+                memcpy(id.efi_rom, id.mac_address, sizeof(id.efi_rom));
+                memcpy(id.volume_uuid, d + 16, sizeof(id.volume_uuid));
+                id.volume_uuid[6] = (uint8_t)((id.volume_uuid[6] & 0x0Fu) | 0x40u);
+                id.volume_uuid[8] = (uint8_t)((id.volume_uuid[8] & 0x3Fu) | 0x80u);
+                src_out = "state.json";
+            }
+        }
+
+        // 2. Optional user-supplied SMBIOS override JSON (no rebuild needed).
+        const std::string ov_paths[2] = {
+            "/private/var/db/fuxi-nac-identity.json",
+            state_dir + "/nac_identity.json",
+        };
+        for (const auto &ovp : ov_paths) {
+            NSDictionary *ov = read_json_dict(ovp);
+            if (!ov) continue;
+            copy_json_str(ov, @"serial_number", id.serial_number, sizeof(id.serial_number), 8);
+            copy_json_str(ov, @"mlb",           id.mlb,           sizeof(id.mlb),           12);
+            copy_json_str(ov, @"platform_uuid", id.platform_uuid, sizeof(id.platform_uuid), 16);
+            copy_json_str(ov, @"board_id",      id.board_id,      sizeof(id.board_id),      4);
+            copy_json_str(ov, @"product_name",  id.product_name,  sizeof(id.product_name),  4);
+            copy_json_str(ov, @"os_version",    id.os_version,    sizeof(id.os_version),    4);
+            copy_json_str(ov, @"os_release",    id.os_release,    sizeof(id.os_release),    4);
+            if ([ov[@"mac_hex"] isKindOfClass:NSString.class]) {
+                uint8_t mac[6];
+                if (parse_hex_bytes([(NSString *)ov[@"mac_hex"] UTF8String], mac, 6)) {
+                    memcpy(id.mac_address, mac, 6);
+                    memcpy(id.efi_rom, mac, 6);
+                }
+            }
+            if ([ov[@"rom_hex"] isKindOfClass:NSString.class]) {
+                uint8_t rom[6];
+                if (parse_hex_bytes([(NSString *)ov[@"rom_hex"] UTF8String], rom, 6)) {
+                    memcpy(id.efi_rom, rom, 6);
+                }
+            }
+            if ([ov[@"volume_uuid_hex"] isKindOfClass:NSString.class]) {
+                uint8_t vu[16];
+                if (parse_hex_bytes([(NSString *)ov[@"volume_uuid_hex"] UTF8String], vu, 16)) {
+                    memcpy(id.volume_uuid, vu, 16);
+                }
+            }
+            if ([ov[@"no_smc"] isKindOfClass:NSNumber.class]) {
+                if ([(NSNumber *)ov[@"no_smc"] boolValue]) {
+                    id.flags |= FUXI_NAC_FLAG_NO_SMC;
+                } else {
+                    id.flags &= ~FUXI_NAC_FLAG_NO_SMC;
+                }
+            }
+            const struct { const char *k; uint8_t *dst; } smc_fields[5] = {
+                { "iopower_gq",  id.iopower_gq  },
+                { "iopower_fyp", id.iopower_fyp },
+                { "iopower_kbj", id.iopower_kbj },
+                { "iopower_oyc", id.iopower_oyc },
+                { "iopower_abk", id.iopower_abk },
+            };
+            for (const auto &sf : smc_fields) {
+                NSString *key = [NSString stringWithUTF8String:sf.k];
+                if (key && [ov[key] isKindOfClass:NSString.class]) {
+                    parse_hex_bytes([(NSString *)ov[key] UTF8String], sf.dst, 17);
+                }
+            }
+            src_out += "+override";
+            break;
+        }
+    }
+
     bool ensure_engine_locked() {
         if (engine != nullptr) return true;
         std::vector<uint8_t> buf;
@@ -1302,11 +1443,13 @@ struct NacService {
 
         fuxi_nac_platform_t plat = { nullptr, nac_plat_fill_random, nac_plat_now_unix_usec, nac_plat_log_msg };
         fuxi_nac_identity_t id;
-        fuxi_nac_identity_default(&id);
+        std::string id_src;
+        load_identity(id, id_src);
 
+        const char *os_ver_num = (strncmp(id.os_version, "25", 2) == 0) ? "26.6" : "15.4";
         char ci[256];
-        snprintf(ci, sizeof(ci), "<%s> <Mac OS X;15.4;%s> <com.apple.AOSKit/282>",
-                 id.product_name, id.os_version);
+        snprintf(ci, sizeof(ci), "<%s> <Mac OS X;%s;%s> <com.apple.AOSKit/282>",
+                 id.product_name, os_ver_num, id.os_version);
         client_info = ci;
 
         int rc = fuxi_nac_engine_create(&uc_api, &plat, buf.data(), buf.size(), &id, &engine);
@@ -1315,8 +1458,9 @@ struct NacService {
             engine = nullptr;
             return false;
         }
-        os_log_error(g_log, "fuxi-sapd[nac]: Unicorn x86-64 NAC engine ready (AOSKit=%zu B sha256=%.16s model=%{public}s)",
-                     buf.size(), sha_hex, id.product_name);
+        os_log_error(g_log, "fuxi-sapd[nac]: Unicorn x86-64 NAC engine ready (AOSKit=%zu B sha256=%{public}.16s model=%{public}s board=%{public}s os=%{public}s uuid=%{public}.8s no_smc=%u src=%{public}s)",
+                     buf.size(), sha_hex, id.product_name, id.board_id, id.os_version,
+                     id.platform_uuid, (unsigned)((id.flags & FUXI_NAC_FLAG_NO_SMC) != 0u), id_src.c_str());
         return true;
     }
 
@@ -1398,7 +1542,7 @@ struct NacService {
         teardown_session_locked();
 
         int64_t t0 = monotonic_ms();
-        NSString *ciStr = [NSString stringWithUTF8String:client_info.c_str()] ?: @"<MacBookPro15,1> <Mac OS X;15.4;24E248> <com.apple.AOSKit/282>";
+        NSString *ciStr = [NSString stringWithUTF8String:client_info.c_str()] ?: @"<MacBookPro13,3> <Mac OS X;26.6;25F84> <com.apple.AOSKit/282>";
 
         if (cached_cert.empty()) {
             NSInteger code = 0;
@@ -1761,6 +1905,7 @@ int main(int argc, char **argv) {
             g_nac.lib_dir = g_sap.eng.lib_dir;
         } else if (strcmp(argv[i], "--state-dir") == 0 && i + 1 < argc) {
             g_sap.state_dir = argv[++i];
+            g_nac.state_dir = g_sap.state_dir;
         }
     }
 

@@ -363,11 +363,13 @@ static BOOL fuxi_host_is_icloud(NSString *host) {
 static BOOL fuxi_host_is_gsa(NSString *host, NSString *urlStr) {
     NSString *lh = (host ?: @"").lowercaseString;
     if ([lh isEqualToString:@"gsa.apple.com"] || [lh hasSuffix:@".gsa.apple.com"] ||
+        ([lh hasPrefix:@"gsa-"] && [lh hasSuffix:@".apple.com"]) ||
         [lh isEqualToString:@"gsas.apple.com"] || [lh hasSuffix:@".gsas.apple.com"] ||
         [lh isEqualToString:@"idmsa.apple.com"] || [lh hasSuffix:@".idmsa.apple.com"]) {
         return YES;
     }
-    return [urlStr containsString:@"/grandslam/GsService2"];
+    return [urlStr containsString:@"/grandslam/GsService2"] ||
+           [urlStr containsString:@"/account/devices/"];
 }
 
 static void fuxi_align_icloud_mreq(NSMutableURLRequest *mreq);
@@ -1349,7 +1351,7 @@ static id fuxi_aias_request_with_url(id self, SEL _cmd, id url, id data, id clie
     if ([url isKindOfClass:NSURL.class]) {
         NSString *urlStr = [(NSURL *)url absoluteString] ?: @"";
         NSString *host = [(NSURL *)url host] ?: @"";
-        if ([host hasSuffix:@"gsa.apple.com"] || [urlStr containsString:@"/grandslam/GsService2"]) {
+        if (fuxi_host_is_gsa(host, urlStr)) {
             NSDictionary *ani = fuxi_fetch_anisette();
             NSString *gsaCi = fuxi_ani_gsa_client_info(ani);
             NSString *gsaDevId = fuxi_ani_gsa_device_id(ani);
@@ -1513,8 +1515,9 @@ static BOOL gHookedAkUrlSessHdrs, gHookedAkUrlSessReqOrHdrs;
 static void fuxi_patch_anisette_hdr_dict(NSMutableDictionary *m, NSDictionary *ani, NSURL *url) {
     NSString *host = url.host ?: @"";
     NSString *urlStr = url.absoluteString ?: @"";
-    BOOL isGsa = [host hasSuffix:@"gsa.apple.com"] || [urlStr containsString:@"/grandslam/GsService2"];
-    BOOL isSetup = [urlStr containsString:@"/setup/signin/v2/login"] ||
+    BOOL isGsa = fuxi_host_is_gsa(host, urlStr);
+    BOOL isSetup = (fuxi_proc_wants_icloud_align() && fuxi_host_is_icloud(host)) ||
+                   [urlStr containsString:@"/setup/signin/v2/login"] ||
                    [urlStr containsString:@"/setup/prefpane/"] ||
                    [urlStr containsString:@"/setup/iosbuddy/"] ||
                    [urlStr containsString:@"/setup/authenticate"];

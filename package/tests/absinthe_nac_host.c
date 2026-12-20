@@ -91,6 +91,7 @@ int main(void) {
     assert(strlen(id.board_id) > 0u);
     assert(strlen(id.os_version) > 0u);
     assert(strlen(id.platform_uuid) == 36u);
+    assert((id.flags & FUXI_NAC_FLAG_NO_SMC) != 0u);
 
     fuxi_uc_api_t uc_api = {
         mock_open, mock_close, mock_mem_map, mock_mem_write, mock_mem_read,
