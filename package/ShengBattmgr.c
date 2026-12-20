@@ -153,10 +153,14 @@ static uint32_t wanted_limit(const ShengBattmgr *b, int port)
     return port == 1 ? b->sdp_limit_ua : port == 3 ? 1500000u : 0u;
 }
 
-/* After a cycle: a set is due when the port wants a higher limit than the firmware reports, at most three tries per port type. */
+/* After a cycle: match SharkyWoA bm_evaluate_sdp_cdp_icl(): never touch ICL on PD/PD_DRP/PD_PPS
+ * (6..8) ports; otherwise prefer RealType over UsbAdapter/UsbType for SDP/CDP limits, up to 3 tries. */
 static void check_limit(ShengBattmgr *b)
 {
-    const int port = (b->valid >> BmUsbAdapter) & 1 ? b->value[BmUsbAdapter] : (b->valid >> BmUsbType) & 1 ? b->value[BmUsbType] : 0;
+    const int adap = (b->valid >> BmUsbAdapter) & 1u ? b->value[BmUsbAdapter] : 0;
+    if (adap == 6 || adap == 7 || adap == 8) return;
+    const int real_type = (b->valid >> BmRealType) & 1u ? b->value[BmRealType] : 0;
+    const int port = real_type > 0 ? real_type : (adap > 0 ? adap : ((b->valid >> BmUsbType) & 1u ? b->value[BmUsbType] : 0));
     if (port != b->limit_port) {b->limit_port = port; b->limit_tries = 0;}
     const uint32_t want = wanted_limit(b, port);
     if (!want || b->limit_tries >= 3) return;
@@ -265,7 +269,9 @@ void sheng_battmgr_snapshot(const ShengBattmgr *b, ShengBatterySnapshot *s)
     const int gauges = HAS(BmGauge1Remaining) && HAS(BmGauge1Full) && HAS(BmGauge2Remaining) && HAS(BmGauge2Full);
     const int64_t remaining = gauges ? (int64_t)(uint32_t)V(BmGauge1Remaining) + (uint32_t)V(BmGauge2Remaining) : 0;
     const int64_t full = gauges ? (int64_t)(uint32_t)V(BmGauge1Full) + (uint32_t)V(BmGauge2Full) : 0;
-    int percent = full > 0 ? (int)((remaining * 100 + full / 2) / full) : HAS(BmCapacity) ? (V(BmCapacity) + 50) / 100 : 0;
+    /* fuxi: one cell; its "gauge 2" fields are not a second gauge (round 39: g2 remaining 0, g2 full = g1 remaining, 47 % shown
+     * at 90 %). The firmware's capacity property (hundredths of a percent) comes first. */
+    int percent = HAS(BmCapacity) ? (V(BmCapacity) + 50) / 100 : full > 0 ? (int)((remaining * 100 + full / 2) / full) : 0;
     s->percent = percent < 0 ? 0 : percent > 100 ? 100 : percent;
     s->charge_known = full > 0 || HAS(BmCapacity);
     s->charging = s->external && status == 1;

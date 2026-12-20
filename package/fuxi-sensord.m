@@ -110,6 +110,9 @@ static bool onSet(void *t, void *c, Ref s, CFStringRef key, CFTypeRef value)
     if (CFEqual(key, CFSTR("ReportInterval")) && [(__bridge id)value isKindOfClass:NSNumber.class]) {
         gInterval[k] = [(__bridge NSNumber *)value unsignedIntValue];
         if (k == kLight) {if (gLightSeen) send(kLight);} else updateDemand();
+    } else if (CFEqual(key, CFSTR("BatchInterval")) && [(__bridge id)value isKindOfClass:NSNumber.class]) {
+        uint32_t b = [(__bridge NSNumber *)value unsignedIntValue];
+        if (k >= kMotion && b && !gInterval[k]) {gInterval[k] = b; updateDemand();}
     }
     return true;
 }
@@ -121,7 +124,7 @@ static CFTypeRef onCopy(void *t, void *c, Ref s, CFStringRef key)
     static NSMutableSet *asked;
     if (!asked) asked = [NSMutableSet set];
     NSString *line = [NSString stringWithFormat:@"%s asks %@", kName[k], (__bridge NSString *)key];
-    if (!v && asked.count < 60 && ![asked containsObject:line]) {[asked addObject:line]; printf("[fuxi-sensord] %s: none\n", line.UTF8String);}
+    if (!v && asked.count < 60 && ![asked containsObject:line]) {[asked addObject:line]; sdlog("[fuxi-sensord] %s: none", line.UTF8String);}
     return v ? CFBridgingRetain(v) : NULL;
 }
 static Ref onEvent(void *t, void *c, Ref s, uint32_t type, Ref m, uint32_t o)

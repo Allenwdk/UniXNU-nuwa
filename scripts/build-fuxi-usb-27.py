@@ -262,6 +262,13 @@ def stage_qcom_dwc3(src_dir, dst_dir):
     )
     (dst_dir / 'QcomEusb2Phy.h').write_text(phy_src)
 
+    # 1b. Stage QcomUcsi.h with Kerfand's MiPPS UCSI 1.2/2.0 state machine + UCSI_CANCEL timeout recovery.
+    ucsi_dst = dst_dir / 'QcomUcsi.h'
+    shutil.copyfile(src_dir / 'QcomUcsi.h', ucsi_dst)
+    ucsi_patch = DEVICE / 'patches/drivers/qcom-ucsi-mipps.patch'
+    require(ucsi_patch.is_file(), f'missing {ucsi_patch}')
+    subprocess.run(['patch', '-p1', '--batch', '--forward', '-i', str(ucsi_patch)], cwd=dst_dir, check=True)
+
     # 2. Stage QcomDwc3.cpp:
     #    - Skip superSpeedInit() & followOrientation() (Xiaomi 13 is USB 2.0 only with no PS5169 retimer).
     #    - Guard QcomDwc3Xhci / Host role under FUXI_USB_DEVICE_ONLY so Step 2 needs only +4 Device-mode kexts.
@@ -394,6 +401,12 @@ def stage_qcom_dwc3(src_dir, dst_dir):
         '    OSSafeReleaseNULL(devices); OSSafeReleaseNULL(match);\n'
         '}\n#else\nvoid hostStats() {}\n#endif',
         'guard hostStats end',
+    )
+    cpp_src = replace_once(
+        cpp_src,
+        '    if (!gUcsi.status_valid || gUcsi.state == kUcsiFailed) return false;',
+        '    if (!gUcsi.status_valid || !gUcsi.ready || gUcsi.state == kUcsiFailed) return false;',
+        'gate qcom_ucsi_connection on gUcsi.ready',
     )
     (dst_dir / 'QcomDwc3.cpp').write_text(cpp_src)
     return dst_dir / 'QcomDwc3.cpp'

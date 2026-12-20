@@ -44,7 +44,7 @@ static const char *const kDefaultProcesses[] = {
     "Setup", "budd", "mobileactivationd", "purplebuddy",
     "akd", "Preferences", "accountsd", "appleaccountd", "familycircled", "Family", "cdpd",
     "amsaccountsd", "adid", "absd", "fuxi-anisetted", "fuxi-sapd", "installd", "fairplayd.H2",
-    "locationd", "fuxi-sensord", "Measure",
+    "locationd", "fuxi-sensord", "Measure", "GeneralMapsWidget", "Maps",
     "NativeAdrenoMetalPlugin.dylib",
 };
 static char gProcesses[96][48];
@@ -143,7 +143,7 @@ static bool urgent(const char *text)
         "AQMEIO", "AudioQueue", "-66681", "StartIO", "StartInput",
         "DigitalMic", "PlayAndRecord", "ClientEntry.mm:921", "SynthOutput.mm:725",
         "fuxi-camera-hal", "ISPCapture", "ISP.mediacapture", "BWFigCapture", "FigCapture",
-        "[fuxi-metal-refuse]", "native-metal:", "protection",
+        "[fuxi-metal-refuse]", "native-metal:", "protection", "[fuxi-sensord]", "GeneralMaps", "MKMapSnapshot", "VectorKit",
         "Activation", "activation", "Buddy", "buddy", "Setup", "Passcode", "passcode", "Biometric", "Pearl", "Keybag",
         "FuxiAppleID", "FuxiStore", "FuxiMescal", "FuxiInstalld", "FuxiAutoLock", "AARequest", "AAResponse", "AAAbsintheSigner", "AKURLSessHdrs", "AKSessionHeaders",
         "AKAnisette", "AIASSession", "WireReq", "fuxi-anisetted", "fuxi-sapd", "anisette", "AuthKit", "AppleAccount", "GrandSlam",

@@ -1538,10 +1538,38 @@ def main():
                 new_tex_new = (
                     '- (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d {\n'
                     ' NmbTextureDescriptor descriptor;if(!textureDescriptor(d,&descriptor))return nil;\n'
-                    ' if(fuxiNeedsXr10Remap() && descriptor.format>=552 && descriptor.format<=555)descriptor.format=MTLPixelFormatRGBA16Float;'
+                    ' if(fuxiNeedsXr10Remap() && descriptor.format>=552 && descriptor.format<=555)descriptor.format=MTLPixelFormatRGBA16Float;\n'
+                    ' if((descriptor.type==MTLTextureType2D || descriptor.type==MTLTextureType2DArray) &&\n'
+                    '    (descriptor.format==MTLPixelFormatRGBA8Unorm || descriptor.format==MTLPixelFormatRGBA8Unorm_sRGB ||\n'
+                    '     descriptor.format==MTLPixelFormatBGRA8Unorm || descriptor.format==MTLPixelFormatBGRA8Unorm_sRGB ||\n'
+                    '     descriptor.format==MTLPixelFormatRGBA16Float) &&\n'
+                    '    descriptor.usage!=0 && !(descriptor.usage & MTLTextureUsageRenderTarget) &&\n'
+                    '    !(descriptor.usage & ~(MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView))) {\n'
+                    '  descriptor.usage |= MTLTextureUsageRenderTarget;\n'
+                    ' }'
                 )
                 if old_tex_new in updated:
                     updated = updated.replace(old_tex_new, new_tex_new, 1)
+                old_tex_buf = (
+                    'static NBTexture *textureOnBuffer(NBBuffer *buffer,MTLTextureDescriptor *d,NSUInteger offset,NSUInteger row,bool surface) {\n'
+                    ' NmbTextureDescriptor descriptor;if(!buffer || !textureDescriptor(d,&descriptor))return nil;'
+                )
+                new_tex_buf = (
+                    'static NBTexture *textureOnBuffer(NBBuffer *buffer,MTLTextureDescriptor *d,NSUInteger offset,NSUInteger row,bool surface) {\n'
+                    ' NmbTextureDescriptor descriptor;if(!buffer || !textureDescriptor(d,&descriptor))return nil;\n'
+                    ' if(surface && (descriptor.type==MTLTextureType2D || descriptor.type==MTLTextureType2DArray) &&\n'
+                    '    (descriptor.format==MTLPixelFormatRGBA8Unorm || descriptor.format==MTLPixelFormatRGBA8Unorm_sRGB ||\n'
+                    '     descriptor.format==MTLPixelFormatBGRA8Unorm || descriptor.format==MTLPixelFormatBGRA8Unorm_sRGB ||\n'
+                    '     descriptor.format==MTLPixelFormatRGBA16Float) &&\n'
+                    '    descriptor.usage!=0 && !(descriptor.usage & MTLTextureUsageRenderTarget) &&\n'
+                    '    !(descriptor.usage & ~(MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView))) {\n'
+                    '  descriptor.usage |= MTLTextureUsageRenderTarget;\n'
+                    ' }'
+                )
+                if old_tex_buf in updated:
+                    updated = updated.replace(old_tex_buf, new_tex_buf, 1)
+                else:
+                    raise SystemExit('fuxi gpu addon: NativeBridgeMetalFrontend textureOnBuffer anchor not found')
                 old_rp_col = '  p->colors[i]={(uint64_t)a.pixelFormat,(uint64_t)a.writeMask,'
                 new_rp_col = (
                     '  uint64_t fuxiPf=(uint64_t)a.pixelFormat;\n'
