@@ -175,6 +175,51 @@ def main():
         }
         (out / 'daemons/org.unixnu.fuxi.logdump.plist').write_bytes(plistlib.dumps(logdump_job))
 
+    if not macos and (DEVICE / 'package/fuxi-sensord.m').is_file():
+        sdk = subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip()
+        sensord_bin = out / 'bin/fuxi-sensord'
+        subprocess.run([
+            'xcrun', 'clang',
+            '-target', 'arm64e-apple-ios27.0',
+            '-isysroot', sdk,
+            '-O2', '-g0', '-fobjc-arc',
+            '-DFUXI_SENSORD_STANDALONE=1',
+            '-I', str(DEVICE / 'package'),
+            '-framework', 'Foundation',
+            '-framework', 'IOKit',
+            str(DEVICE / 'package/fuxi-sensord.m'),
+            str(DEVICE / 'package/SensorsCompass.c'),
+            str(DEVICE / 'package/SensorsFixed.c'),
+            '-o', str(sensord_bin),
+        ], check=True)
+        sensord_bin.chmod(0o755)
+        sensord_ent = out / 'sensord-entitlements.plist'
+        sensord_ent.write_bytes(plistlib.dumps({
+            'com.apple.private.security.no-container': True,
+            'platform-application': True,
+            'com.apple.private.hid.client.event-dispatch': True,
+            'com.apple.private.hid.client.event-monitor': True,
+            'com.apple.private.hid.client.service-protected': True,
+            'com.apple.private.hid.client.admin': True,
+            'com.apple.security.iokit-user-client-class': ['FuxiSpuClient'],
+        }))
+        subprocess.run([
+            'codesign', '--force', '--sign', '-', '--pagesize', '4096',
+            '--identifier', 'org.unixnu.fuxi.sensord',
+            '--entitlements', str(sensord_ent), str(sensord_bin),
+        ], check=True)
+        subprocess.run(['codesign', '--verify', '--strict', str(sensord_bin)], check=True)
+        sensord_job = {
+            'Label': 'org.unixnu.fuxi.sensord',
+            'ProgramArguments': ['/usr/libexec/fuxi-sensord'],
+            'RunAtLoad': True,
+            'KeepAlive': True,
+            'ThrottleInterval': 3,
+            'UserName': 'root',
+            'ProcessType': 'Interactive',
+        }
+        (out / 'daemons/org.unixnu.fuxi.sensord.plist').write_bytes(plistlib.dumps(sensord_job))
+
     files = [
         path for name in ('bin', 'etc/wifi', 'daemons', 'firmware')
         for path in sorted((out / name).rglob('*')) if path.is_file()

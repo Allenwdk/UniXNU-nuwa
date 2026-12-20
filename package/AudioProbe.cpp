@@ -1202,15 +1202,21 @@ struct __attribute__((packed)) RpcRsp {uint64_t ctx; int32_t ret; uint32_t flags
 constexpr uint64_t kRpcPa = 0xd0010000ULL, kRpcSid = 5;
 constexpr uint16_t kRpcStreams[] = {0x1005, 0x1085, 0x1065};
 volatile int32_t gRpcUp, gRpcRx, gRpcRet = 0x7fffffff;
+ShengAdspChannel *gSharedRpcCh = nullptr;
+void (*gSensorRpcRx)(void *, const uint8_t *, uint32_t) = nullptr;
 void rpcState(void *, int up) {__atomic_store_n(&gRpcUp, up, __ATOMIC_RELEASE);}
-void rpcReceive(void *, const uint8_t *data, uint32_t length) {
+void rpcReceive(void *ctx, const uint8_t *data, uint32_t length) {
     __atomic_fetch_add(&gRpcRx, 1, __ATOMIC_RELAXED);
+    auto sfn = __atomic_load_n(&gSensorRpcRx, __ATOMIC_ACQUIRE);
+    if (sfn) sfn(ctx, data, length);
     if (length >= sizeof(RpcRsp)) {
         RpcRsp r;
         memcpy(&r, data, sizeof r);
-        if (r.ctx == 0x3a3) __atomic_store_n(&gRpcRet, r.ret, __ATOMIC_RELEASE);
-        IOLog("fuxi audio rpc: rx len %u ctx %#llx ret %#x flags %#x\n",
-              length, (unsigned long long)r.ctx, (unsigned)r.ret, r.flags);
+        if (r.ctx == 0x3a3) {
+            __atomic_store_n(&gRpcRet, r.ret, __ATOMIC_RELEASE);
+            IOLog("fuxi audio rpc: rx len %u ctx %#llx ret %#x flags %#x\n",
+                  length, (unsigned long long)r.ctx, (unsigned)r.ret, r.flags);
+        }
     } else {
         IOLog("fuxi audio rpc: rx len %u\n", length);
     }
@@ -1219,7 +1225,7 @@ void startAudioPd() {
     static const ShengAdspClient client = {rpcState, rpcReceive};
     ShengAdspChannel *ch = nullptr;
     for (int i = 0; i < 900 && !ch; ++i) {
-        ch = sheng_adsp_channel("fastrpcglink-apps-dsp", 2048, 4, 0, &client, nullptr);
+        ch = sheng_adsp_channel("fastrpcglink-apps-dsp", 2048, 24, 0, &client, nullptr);
         if (!ch) IOSleep(100);
     }
     if (!ch) {IOLog("fuxi audio rpc: no fastrpc channel\n"); return;}
@@ -1261,6 +1267,8 @@ void startAudioPd() {
     IOLog("fuxi audio rpc: create audiopd smmu %#x send %d rx %d ret %#x\n",
           mask, rc, (int)__atomic_load_n(&gRpcRx, __ATOMIC_ACQUIRE),
           (unsigned)__atomic_load_n(&gRpcRet, __ATOMIC_ACQUIRE));
+    // Hand the shared FastRPC GLINK channel to FuxiSensorsRpc only after audiopd creation completes.
+    __atomic_store_n(&gSharedRpcCh, ch, __ATOMIC_RELEASE);
     map->release();
     md->release();
 }
@@ -1481,4 +1489,12 @@ extern "C" void sheng_audio_probe(void) {
     if (kernel_thread_start(audioThread, nullptr, &thread) != KERN_SUCCESS) {fail(3); return;}
     thread_deallocate(thread);
     if (kernel_thread_start(audioLogThread, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
+}
+
+extern "C" ShengAdspChannel *fuxi_fastrpc_channel(void) {
+    return __atomic_load_n(&gSharedRpcCh, __ATOMIC_ACQUIRE);
+}
+
+extern "C" void fuxi_fastrpc_set_rx(void (*fn)(void *, const uint8_t *, uint32_t)) {
+    __atomic_store_n(&gSensorRpcRx, fn, __ATOMIC_RELEASE);
 }

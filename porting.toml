@@ -201,3 +201,17 @@ completion = ["cameracaptured loads ISP.mediacapture, Camera.app shows pure whit
 limits = ["Phase 1 serves solid white (Front) and solid black (Rear) mock frames; Phase 2 will drive Xiaomi 13 front sensor hardware (qcom,cam-sensor1)."]
 next_action = ["Hardware-verify Phase 1 on Xiaomi 13 via usb_debug, address any extra CMCapture property keys observed in logs, then start Phase 2 SM8550 front camera sensor bring-up."]
 evidence = []
+
+[[area]]
+id = "sensors"
+status = "planned"
+components = []
+paths = ["package/Sensors*", "package/*Sensor*", "package/fuxi_sensors*", "package/fuxi-sensord.m", "package/FuxiSpuClient.cpp", "package/PaganiSensors.h", "package/LICENSE.PaganiSensors", "package/QshPosition.h", "scripts/make-sensor-pack.py"]
+inputs = ["Xiaomi 13 SM8550 ADSP/SSC QSH sensors (accelerometer, gyroscope, magnetometer, proximity, ambient light, orientation, 9-axis compass) and SSCPACK1 sensor config pack (/private/var/ngpu/sensors/pack.bin or /private/var/db/fuxi-sensors/pack.bin)."]
+configuration = ["Default fuxisensors=0xcf (on-demand accel/gyro/mag/prox/orient + FastRPC reverse file service + ALS + compass streams); native Apple SPU-compatible IOHIDDevice instances (Transport='ADSP') + AppleSPULib 'ashd' FuxiSpuClient + standalone /usr/libexec/fuxi-sensord LaunchDaemon (Transport='SPU') + CoreBrightness CBABModuleiOS/CBDisplayModuleiOS auto-brightness hooks."]
+procedure = ["Port SM8550 QSH/SSC sensor stack with native iPhone 17 Apple SPU HID interfaces (no USB emulation), build standalone /usr/libexec/fuxi-sensord in scripts/build-wifi-userspace.py, stage optional pack.bin via FUXI_SENSORS_PACK_B64 / --sensors-pack, and verify auto-rotate, gyroscope, compass, proximity, and auto-brightness on Xiaomi 13."]
+findings = ["Ported native SM8550 ADSP/SSC QSH sensor stack (FuxiSensorsRpc, FuxiSpuClient, fuxi_sensors.c, SensorsCore/Ssc/Rpc/Pb/Pack/Fixed/Orient/Hid/Compass, upgraded thread-safe QcomQrtr/ShengQrtr, shared AudioProbe FastRPC channel, 5 native IOHIDDevice sensor instances with Transport='ADSP' and AppleSPULib 'ashd' UserClient), standalone /usr/libexec/fuxi-sensord LaunchDaemon publishing native virtual SPU ALS (0xff00/4) and 9-axis Compass (0xff0c/8,/4) services, CoreBrightness CBABModuleiOS/CBDisplayModuleiOS auto-brightness hooks in scripts/build-fuxi-gpu-addon.py, and optional SSCPACK1 pack.bin staging (--sensors-pack / FUXI_SENSORS_PACK_B64 + /private/var/db/fuxi-sensors/pack.bin fallback)."]
+completion = ["Accelerometer, gyroscope, magnetometer, proximity, auto-rotate, compass, and ambient-light auto-brightness verified on Xiaomi 13."]
+limits = ["Requires Xiaomi 13 Android sensor registry/config pack (pack.bin via scripts/make-sensor-pack.py) at /private/var/ngpu/sensors/pack.bin or /private/var/db/fuxi-sensors/pack.bin for ADSP sensor_pd to initialize."]
+next_action = ["Build via CI, supply Xiaomi 13 pack.bin, and hardware-verify gyro, auto-rotate, compass, proximity, and auto-brightness on Xiaomi 13."]
+evidence = []

@@ -10,6 +10,10 @@
 #include <libkern/c++/OSIterator.h>
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSKext.h>
+#include <libkern/c++/OSUnserialize.h>
+#include <libkern/c++/OSSerialize.h>
+#include <IOKit/IOCatalogue.h>
+extern "C" uint32_t sns_hid_personalities(uint32_t mask, char *out, uint32_t capacity);
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
 #include <mach/kmod.h>
@@ -17,9 +21,11 @@
 
 extern kmod_info_t g_kernel_kmod_info;
 extern "C" void native_hid_static_init(void) __asm__("__GLOBAL__sub_I_NativeHidInput.cpp");
+extern "C" void fuxi_spu_client_static_init(void) __asm__("__GLOBAL__sub_I_FuxiSpuClient.cpp");
 extern "C" void fuxi_hid_buttons_static_init(void) __asm__("__GLOBAL__sub_I_FuxiHidButtons.cpp");
 extern "C" IOService *native_hid_input_allocate(void);
 extern "C" IOService *native_hid_touch_allocate(void);
+extern "C" IOService *native_hid_sensor_allocate(int kind);
 extern "C" IOService *fuxi_hid_buttons_allocate(void);
 extern "C" void fuxi_buttons_probe(void);
 extern "C" void fuxi_sleep_probe(void);   // FuxiSleep.cpp, ArmCpu platform-sleep=1 wake board hook
@@ -29,6 +35,7 @@ extern "C" void fuxi_backlight_probe(void);
 extern "C" void sheng_wifi_probe(void);   // WifiProbe.cpp, boot-arg wifi=N (own thread)
 extern "C" void sheng_bluetooth_probe(void); // BluetoothProbe.cpp, boot-arg bluetooth=1 (own thread)
 extern "C" void sheng_adsp_probe(void);   // AdspProbe.cpp, boot-arg adsp=1 (survey) / adsp=2 (DSP + GLINK)
+extern "C" void fuxi_sensors_start(void); // fuxi_sensors.c, SM8550 ADSP/SSC QSH sensors + FastRPC file service
 extern "C" void sheng_battery_probe(void); // BatteryProbe.cpp, boot-arg battery=1 or adsp=2
 extern "C" void sheng_audio_probe(void);  // AudioProbe.cpp, default audio=1 (silent serve; audio=0 disables)
 extern "C" void fuxi_camera_probe(void);  // FuxiCameraProbe.cpp, default camera=1 (AppleCamera IOService; camera=0 disables)
@@ -200,6 +207,7 @@ void native_hid_input_probe(void) {
     sheng_wifi_probe();
     sheng_bluetooth_probe(); // WCN7850 GENI UART14 + QcaBluetooth + UART.SK (boot-arg bluetooth=1), see BluetoothProbe.cpp
     sheng_adsp_probe();      // SM8550 ADSP survey (default adsp=1) or DSP+GLINK (adsp=2), see AdspProbe.cpp
+    fuxi_sensors_start();    // SM8550 ADSP/SSC QSH sensors (accel, gyro, mag, prox, orient, ALS, compass)
     sheng_battery_probe();   // IOPMPowerSource over PMIC GLINK (adsp=2 or battery=1), see BatteryProbe.cpp
     sheng_audio_probe();     // Dual CS35L41 + AudioReach + ShengAudio service (default audio=1; audio=0 disables), see AudioProbe.cpp
     fuxi_camera_probe();     // Native AppleCamera IOService for ISP.mediacapture HAL (default camera=1; camera=0 disables)
@@ -246,6 +254,7 @@ void native_hid_input_probe(void) {
             void *handle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
             if (handle) {
                 native_hid_static_init();
+                fuxi_spu_client_static_init();
                 native_hid_input_meta_status = OSMetaClass::postModLoad(handle);
                 if (!native_hid_input_meta_status) {
                     IOService *device = native_hid_input_allocate();
@@ -273,6 +282,38 @@ void native_hid_input_probe(void) {
                                             touch->attach(resource) && touch->start(resource);
                         if (!touchStarted && touch) {touch->detach(resource); OSSafeReleaseNULL(touch);}
                     }
+                    // Native Apple SPU-compatible IOKit HID sensor devices (Transport="ADSP", no USB emulation):
+                    // register IOHIDEventDriver personalities and attach accel (0), gyro (1), mag (2), prox (4), orient (6).
+                    if (char *xml = (char *)IOMallocData(8192)) {
+                        OSString *err = nullptr;
+                        OSObject *o = sns_hid_personalities(0x57, xml, 8192) ? OSUnserializeXML(xml, &err) : nullptr;
+                        OSArray *a = OSDynamicCast(OSArray, o);
+                        const bool added = a && gIOCatalogue->addDrivers(a, true);
+                        printf("[fuxi-hid] sensor personalities %u added %d %s\n",
+                               a ? a->getCount() : 0, added, err ? err->getCStringNoCopy() : "");
+                        OSSafeReleaseNULL(o);
+                        OSSafeReleaseNULL(err);
+                        IOFreeData(xml, 8192);
+                    }
+                    IOService *sensorNodes[5] = {};
+                    unsigned sensorIndex = 0;
+                    static const int kSensorKinds[] = {0, 1, 2, 4, 6};
+                    unsigned sensorsUp = 0;
+                    for (int kind : kSensorKinds) {
+                        IOService *s = native_hid_sensor_allocate(kind);
+                        bool ok = s && s->metaCast("IOHIDDevice") && s->init() && s->attach(resource) && s->start(resource);
+                        if (ok) {
+                            sensorsUp |= 1u << kind;
+                            sensorNodes[sensorIndex++] = s;
+                        } else if (s) {
+                            s->detach(resource);
+                            OSSafeReleaseNULL(s);
+                        }
+                    }
+                    printf("[fuxi-hid] sensor devices %#x\n", sensorsUp);
+                    IOSleep(1000);
+                    for (unsigned i = 0; i < sensorIndex; ++i)
+                        printf("[fuxi-hid] sensor %u event driver %d\n", i, findEventDriver(sensorNodes[i], 4) != nullptr);
                 }
             }
         }

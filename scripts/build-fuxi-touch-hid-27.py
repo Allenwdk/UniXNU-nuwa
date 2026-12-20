@@ -150,7 +150,7 @@ def compile_from_record(rec, src, dst, extra=(), is_cpp=True):
         elif not value.startswith('-W'):
             cmd.append(value)
         i += 1
-    cmd += ['-Os', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-mgeneral-regs-only']
+    cmd += ['-Oz', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-mgeneral-regs-only']
     if is_cpp:
         cmd += ['-Wno-c99-designator', '-Wno-reorder-init-list',
                 '-Wno-deprecated-enum-enum-conversion', '-Wno-unnecessary-virtual-specifier']
@@ -249,14 +249,138 @@ def main():
     shutil.copyfile(macos_sdk / 'usr/include/TargetConditionals.h', include / 'TargetConditionals.h')
     sdk_kernel = macos_sdk / 'System/Library/Frameworks/Kernel.framework/Versions/A/Headers'
 
-    # Stage NativeHidInput.cpp with Xiaomi 13 (1080x2400 @3x portrait) edge gesture thresholds:
-    # 72 px (24 pt) horizontal back-swipe edge, 96 px (32 pt, ~5.8 mm) vertical Home/Control-Center edge.
+    # Stage NativeHidInput.cpp with Xiaomi 13 (1080x2400 @3x portrait) edge gesture thresholds
+    # AND native ADSP/SPU IOHIDDevice sensor mode (accel, gyro, mag, proximity, orientation + AppleSPULib 'ashd').
     nhi_src_text = (sheng_hid_refer / 'NativeHidInput.cpp').read_text()
     old_edge = 'static const int32_t kEdgeX=48*65536/3048,kEdgeY=48*65536/2032;'
     new_edge = 'static const int32_t kEdgeX=72*65536/1080,kEdgeY=96*65536/2400;'
     require(old_edge in nhi_src_text, 'NativeHidInput.cpp missing expected kEdgeX/kEdgeY line')
+    nhi_src_text = nhi_src_text.replace(old_edge, new_edge, 1)
+
+    def sensor_patch(text, old, new):
+        require(text.count(old) == 1, f'NativeHidInput.cpp sensor patch anchor: {old[:60]}')
+        return text.replace(old, new, 1)
+
+    nhi_src_text = sensor_patch(
+        nhi_src_text,
+        'class NativeHidInput : public IOHIDDevice {',
+        'extern "C" const uint8_t *fuxi_sensor_descriptor(int kind,size_t *length);\n'
+        'extern "C" void fuxi_sensor_hid_feature(int kind,const uint8_t *report,uint32_t length);\n'
+        'extern "C" const char *fuxi_sensor_product(int kind);\n'
+        'extern "C" void fuxi_sensor_hid_set_sink(int kind,void (*sink)(void *,const uint8_t *,uint32_t),void *context);\n'
+        'extern "C" IOReturn fuxi_spu_client_open(IOService *,task_t,void *,UInt32,OSDictionary *,IOUserClient **);\n'
+        'class NativeHidInput : public IOHIDDevice {',
+    )
+    nhi_src_text = sensor_patch(
+        nhi_src_text,
+        '    void setTouchOnly() {touchOnly=true;}',
+        '    int sensorKind=-1;\n'
+        '    static IOReturn sensorAction(OSObject *owner,void *a0,void *a1,void *,void *) {\n'
+        '        NativeHidInput *self=static_cast<NativeHidInput *>(owner);\n'
+        '        if(!self || !a0 || !a1)return kIOReturnBadArgument;\n'
+        '        IOBufferMemoryDescriptor *m=IOBufferMemoryDescriptor::withBytes(a0,(uintptr_t)a1,kIODirectionNone);\n'
+        '        if(!m)return kIOReturnNoMemory;\n'
+        '        IOReturn r=self->handleReport(m,kIOHIDReportTypeInput);m->release();return r;\n'
+        '    }\n'
+        '    static void sensorNotify(void *context,const uint8_t *report,uint32_t length) {\n'
+        '        NativeHidInput *self=static_cast<NativeHidInput *>(context);\n'
+        '        if(self && self->inputLoop)self->inputLoop->runAction(&NativeHidInput::sensorAction,self,(void *)report,(void *)(uintptr_t)length);\n'
+        '    }\n'
+        '    void setSensor(int kind) {sensorKind=kind;}\n'
+        '    IOReturn setReport(IOMemoryDescriptor *report,IOHIDReportType type,IOOptionBits options=0) override {\n'
+        '        if(sensorKind<0)return IOHIDDevice::setReport(report,type,options);\n'
+        '        if(!report || type!=kIOHIDReportTypeFeature)return kIOReturnSuccess;\n'
+        '        uint8_t r[32]={};size_t n=report->getLength();if(n>sizeof r)n=sizeof r;\n'
+        '        if(report->prepare()!=kIOReturnSuccess)return kIOReturnError;\n'
+        '        report->readBytes(0,r,n);report->complete();fuxi_sensor_hid_feature(sensorKind,r,(uint32_t)n);return kIOReturnSuccess;\n'
+        '    }\n'
+        '    IOReturn newUserClient(task_t task,void *security,UInt32 type,OSDictionary *properties,IOUserClient **handler) override {\n'
+        '        if(sensorKind==6 && type==0x61736864)return fuxi_spu_client_open(this,task,security,type,properties,handler);\n'
+        '        return IOHIDDevice::newUserClient(task,security,type,properties,handler);\n'
+        '    }\n'
+        '    void setTouchOnly() {touchOnly=true;}',
+    )
+    old_transport = 'OSString *newTransportString() const override {return OSString::withCString(touchOnly?"SPI":"Virtual");}'
+    new_transport = 'OSString *newTransportString() const override {return OSString::withCString(sensorKind>=0?"ADSP":touchOnly?"SPI":"Virtual");}'
+    if old_transport in nhi_src_text:
+        nhi_src_text = sensor_patch(nhi_src_text, old_transport, new_transport)
+    else:
+        old_transport_multiline = '''OSString *newTransportString() const override {
+        if (powerKeyOnly) return OSString::withCString("SPMI");
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+        if (penOnly || penPointerOnly) return OSString::withCString("SPI");
+#endif
+        return OSString::withCString(touchOnly?"SPI":"Virtual");
+    }'''
+        new_transport_multiline = '''OSString *newTransportString() const override {
+        if (sensorKind>=0) return OSString::withCString("ADSP");
+        if (powerKeyOnly) return OSString::withCString("SPMI");
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+        if (penOnly || penPointerOnly) return OSString::withCString("SPI");
+#endif
+        return OSString::withCString(touchOnly?"SPI":"Virtual");
+    }'''
+        nhi_src_text = sensor_patch(nhi_src_text, old_transport_multiline, new_transport_multiline)
+    old_product = 'OSString *newProductString() const override {return OSString::withCString(touchOnly?'
+    new_product = 'OSString *newProductString() const override {return OSString::withCString(sensorKind>=0?fuxi_sensor_product(sensorKind):touchOnly?'
+    if old_product in nhi_src_text:
+        nhi_src_text = sensor_patch(nhi_src_text, old_product, new_product)
+    else:
+        old_product_multiline = '''OSString *newProductString() const override {
+        if (powerKeyOnly) return OSString::withCString("Native Consumer Power/Volume Keys");
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+        if (penOnly) return OSString::withCString("Sheng Focus Pen Digitizer");
+        if (penPointerOnly) return OSString::withCString("Sheng Focus Pen Contact");
+#endif
+        return OSString::withCString(touchOnly?"Offline touch digitizer":"Offline HID input probe");
+    }'''
+        new_product_multiline = '''OSString *newProductString() const override {
+        if (sensorKind>=0) return OSString::withCString(fuxi_sensor_product(sensorKind));
+        if (powerKeyOnly) return OSString::withCString("Native Consumer Power/Volume Keys");
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+        if (penOnly) return OSString::withCString("Sheng Focus Pen Digitizer");
+        if (penPointerOnly) return OSString::withCString("Sheng Focus Pen Contact");
+#endif
+        return OSString::withCString(touchOnly?"Offline touch digitizer":"Offline HID input probe");
+    }'''
+        nhi_src_text = sensor_patch(nhi_src_text, old_product_multiline, new_product_multiline)
+    nhi_src_text = sensor_patch(
+        nhi_src_text,
+        '        if(!out)return kIOReturnBadArgument;\n',
+        '        if(!out)return kIOReturnBadArgument;\n'
+        '        if(sensorKind>=0) {\n'
+        '            size_t n=0;const uint8_t *d=fuxi_sensor_descriptor(sensorKind,&n);\n'
+        '            *out=d?IOBufferMemoryDescriptor::withBytes(d,n,kIODirectionNone):nullptr;\n'
+        '            return *out?kIOReturnSuccess:kIOReturnNoMemory;\n'
+        '        }\n',
+    )
+    nhi_src_text = sensor_patch(
+        nhi_src_text,
+        '        inputLoop=IOWorkLoop::workLoop();if(!inputLoop)return false;\n',
+        '        inputLoop=IOWorkLoop::workLoop();if(!inputLoop)return false;\n'
+        '        if(sensorKind>=0) {\n'
+        '            setProperty("Built-In",true);\n'
+        '            if(sensorKind==4)setProperty("Placement",1u,32);\n'
+        '            if(sensorKind==6) {\n'
+        '                OSDictionary *types=OSDictionary::withCapacity(1);OSString *path=OSString::withCString("AppleSPU.kext/PlugIns/AppleSPULib.plugin");\n'
+        '                if(types && path && types->setObject("7ACF5332-1A35-4893-87CB-BA64E1887FAE",path))setProperty("IOCFPlugInTypes",types);\n'
+        '                OSSafeReleaseNULL(types);OSSafeReleaseNULL(path);\n'
+        '                setProperty("NativeSandboxGrantProcess","backboardd,locationd");\n'
+        '            }\n'
+        '            if(!IOHIDDevice::start(provider))return false;\n'
+        '            fuxi_sensor_hid_set_sink(sensorKind,&NativeHidInput::sensorNotify,this);\n'
+        '            return true;\n'
+        '        }\n',
+    )
+    nhi_src_text = sensor_patch(
+        nhi_src_text,
+        '    void stop(IOService *provider) override {\n',
+        '    void stop(IOService *provider) override {\n'
+        '        if(sensorKind>=0){fuxi_sensor_hid_set_sink(sensorKind,nullptr,nullptr);IOHIDDevice::stop(provider);return;}\n',
+    )
+    nhi_src_text += '\nextern "C" IOService *native_hid_sensor_allocate(int kind) {NativeHidInput *device=new NativeHidInput;if(device)device->setSensor(kind);return device;}\n'
     staged_nhi = OUT / 'NativeHidInput.cpp'
-    staged_nhi.write_text(nhi_src_text.replace(old_edge, new_edge, 1))
+    staged_nhi.write_text(nhi_src_text)
 
     # Compile NativeHidInput.cpp against public IOHIDFamily headers and verify exact V57AP PAC vtable.
     nhi_obj = OUT / 'NativeHidInput.o'
@@ -353,7 +477,13 @@ def main():
     compile_from_record(cxx_rec, pkg / 'FuxiCameraService.cpp', OUT / 'FuxiCameraService.o', extra=adsp_inc, is_cpp=True)
     run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
          '--globalize-symbol=__GLOBAL__sub_I_FuxiCameraService.cpp', OUT / 'FuxiCameraService.o', OUT / 'FuxiCameraService.late.o'])
+    # SM8550 ADSP/SSC QSH sensors stack (FastRPC reverse file service + QRTR/SSC + AppleSPU 'ashd' UserClient).
+    compile_from_record(cxx_rec, pkg / 'FuxiSensorsRpc.cpp', OUT / 'FuxiSensorsRpc.o', extra=adsp_inc, is_cpp=True)
+    compile_from_record(cxx_rec, pkg / 'FuxiSpuClient.cpp', OUT / 'FuxiSpuClient.o', extra=adsp_inc, is_cpp=True)
+    run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
+         '--globalize-symbol=__GLOBAL__sub_I_FuxiSpuClient.cpp', OUT / 'FuxiSpuClient.o', OUT / 'FuxiSpuClient.late.o'])
     compile_from_record(bsd_rec, pkg / 'AdspFirmware.c', OUT / 'AdspFirmware.o', extra=adsp_inc, is_cpp=False)
+    compile_from_record(bsd_rec, pkg / 'fuxi_sensors.c', OUT / 'fuxi_sensors.o', extra=adsp_inc, is_cpp=False)
     adsp_battery_objects = [
         OUT / 'AdspProbe.o',
         OUT / 'BatteryProbe.o',
@@ -362,7 +492,10 @@ def main():
         OUT / 'ShengAudioService.late.o',
         OUT / 'FuxiCameraProbe.o',
         OUT / 'FuxiCameraService.late.o',
+        OUT / 'FuxiSensorsRpc.o',
+        OUT / 'FuxiSpuClient.late.o',
         OUT / 'AdspFirmware.o',
+        OUT / 'fuxi_sensors.o',
     ]
     for src in (
         pkg / 'FatVolume.c',
@@ -380,6 +513,16 @@ def main():
         pkg / 'ShengGpr.c',
         pkg / 'ShengAudioReach.c',
         pkg / 'FuxiAudioRt.c',
+        pkg / 'SensorsRpc.c',
+        pkg / 'SensorsPack.c',
+        pkg / 'SensorsSsc.c',
+        pkg / 'SensorsPb.c',
+        pkg / 'SensorsCore.c',
+        pkg / 'SensorsFixed.c',
+        pkg / 'SensorsOrient.c',
+        pkg / 'SensorsHid.c',
+        pkg / 'FuxiSensorsHidLog.c',
+        pkg / 'SensorsCompassStub.c',
     ):
         dst = OUT / (src.stem + '.o')
         compile_from_record(c_rec, src, dst, extra=adsp_inc, is_cpp=False)
@@ -392,10 +535,10 @@ def main():
         str(iris), str(OUT / 'qcom-iris'), '--tree', str(ROOT)], timeout=3600, text=True).splitlines() if line.startswith('OBJ ')]
     plat = ROOT / 'kits/Sm8550Platform'
     for stem in ('Sm8550VideoCc', 'Sm8550AppsSmmu'):
-        compile_from_record(c_rec, plat / (stem + '.c'), OUT / (stem + '.o'), extra=['-I', plat, '-I', ROOT / 'kits/ArmSmmu4K', '-Os'], is_cpp=False)
+        compile_from_record(c_rec, plat / (stem + '.c'), OUT / (stem + '.o'), extra=['-I', plat, '-I', ROOT / 'kits/ArmSmmu4K', '-Oz'], is_cpp=False)
         video_objects.append(OUT / (stem + '.o'))
     iris_inc = ['-I', pkg, '-I', iris / 'include', '-I', iris / 'kernel', '-I', iris / 'shim', '-I', iris / 'deps/linux/drivers/media/platform/qcom/iris',
-                '-I', plat, '-I', ROOT / 'kits/ArmSmmu4K', '-Os']
+                '-I', plat, '-I', ROOT / 'kits/ArmSmmu4K', '-Oz']
     for src in (pkg / 'VideoProbe.cpp', pkg / 'VideoToolboxProbe.cpp', iris / 'kernel/IrisMedia.cpp', iris / 'kernel/VtHost.cpp', iris / 'kernel/VtParavirt.cpp'):
         compile_from_record(cxx_rec, src, OUT / (src.stem + '.o'), extra=iris_inc, is_cpp=True)
     run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',

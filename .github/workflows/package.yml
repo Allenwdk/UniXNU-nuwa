@@ -248,6 +248,8 @@ jobs:
       - name: gpu addon and owner trust
         if: ${{ !inputs.root_image_only }}
         working-directory: UniXNU-fuxi
+        env:
+          FUXI_SENSORS_PACK_B64: ${{ secrets.FUXI_SENSORS_PACK_B64 }}
         run: |
           extra=()
           if [ "${{ inputs.root_image }}" = "true" ]; then
@@ -261,6 +263,10 @@ jobs:
           fi
           if [ -f "$RUNNER_TEMP/fuxi-sapd" ] && [ -d "$RUNNER_TEMP/fp-engines" ]; then
             extra+=(--sapd-bin "$RUNNER_TEMP/fuxi-sapd" --fp-engines-dir "$RUNNER_TEMP/fp-engines")
+          fi
+          if [ -n "$FUXI_SENSORS_PACK_B64" ]; then
+            printf '%s' "$FUXI_SENSORS_PACK_B64" | base64 --decode > "$RUNNER_TEMP/sensors-pack.bin"
+            extra+=(--sensors-pack "$RUNNER_TEMP/sensors-pack.bin")
           fi
           assets="../UniXNU/out/fuxi/${{ inputs.os }}/fuxi/os-assets"
           python3 scripts/build-fuxi-gpu-addon.py \
