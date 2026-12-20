@@ -44,6 +44,7 @@ static const char *const kDefaultProcesses[] = {
     "Setup", "budd", "mobileactivationd", "purplebuddy",
     "akd", "Preferences", "accountsd", "appleaccountd", "familycircled", "Family", "cdpd", "cloudd",
     "amsaccountsd", "adid", "absd", "fuxi-anisetted", "fuxi-sapd", "installd", "fairplayd.H2",
+    "NativeAdrenoMetalPlugin.dylib",
 };
 static char gProcesses[64][48];
 static unsigned gProcessCount;

@@ -274,6 +274,36 @@ extern "C" void fuxi_buttons_set_sink(void (*sink)(void *, uint32_t), void *cont
 // Hardware buttons are delivered natively via FuxiHidButtons (IOHIDEventService), not NativeHidInput report 2.
 extern "C" void native_buttons_set_sink(void (*)(void *, uint32_t), void *) {}
 
+extern "C" int fuxi_buttons_sleep_should_wake(void) {
+    if (!gIntr.va || !gChn.va || gPon < 0 || !gApids) return 0;
+    int wake = 0;
+    for (uint32_t word = 0; word * 32u < gApids; ++word) {
+        uint32_t pending = gIntr.va[word];
+        while (pending) {
+            const int apid = static_cast<int>(word * 32u + __builtin_ctz(pending));
+            pending &= pending - 1u;
+            if (apid == gPon) {
+                const uint32_t st = *apidReg(apid, kIrqStatus);
+                if (st & kPowerBit) {
+                    // Keep PON status latched so buttonsIrq delivers the power press after wake.
+                    wake = 1;
+                } else {
+                    *apidReg(apid, kIrqClear) = st;
+                    if (st) br_write8(gChn.va, apid, kLatchedClr, static_cast<uint8_t>(st));
+                }
+            } else if (apid == gGpio) {
+                const uint32_t st = *apidReg(apid, kIrqStatus);
+                *apidReg(apid, kIrqClear) = st;
+                if (st) br_write8(gChn.va, apid, kLatchedClr, static_cast<uint8_t>(st));
+            } else {
+                *apidReg(apid, kIrqClear) = 0xffu;
+            }
+        }
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
+    return wake;
+}
+
 extern "C" void fuxi_buttons_probe(void) {
     unsigned enabled = 0;
     if (!PE_parse_boot_argn("buttons", &enabled, sizeof enabled) || enabled != 1 || native_buttons_stats[0]) return;

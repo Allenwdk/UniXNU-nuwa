@@ -489,6 +489,13 @@ static NSDictionary *fuxi_stream_supported_properties(void) {
         @"FocusMode": fuxi_prop_desc(@"Number", @"ReadWrite"),
         @"WhiteBalanceMode": fuxi_prop_desc(@"Number", @"ReadWrite"),
         @"FlashMode": fuxi_prop_desc(@"String", @"ReadWrite"),
+        @"TorchLevel": fuxi_prop_desc(@"Number", @"ReadWrite"),
+        @"TorchAvailable": fuxi_prop_desc(@"Boolean", @"ReadOnly"),
+        @"TorchActive": fuxi_prop_desc(@"Boolean", @"ReadOnly"),
+        @"TorchBeamWidth": fuxi_prop_desc(@"Number", @"ReadWrite"),
+        @"HasTorch": fuxi_prop_desc(@"Boolean", @"ReadOnly"),
+        @"HasFlash": fuxi_prop_desc(@"Boolean", @"ReadOnly"),
+        @"FlashAvailable": fuxi_prop_desc(@"Boolean", @"ReadOnly"),
         @"AEStability": fuxi_prop_desc(@"Number", @"ReadWrite"),
         @"AEConvergenceSpeed": fuxi_prop_desc(@"Number", @"ReadWrite"),
         @"ExposureBias": fuxi_prop_desc(@"Number", @"ReadWrite"),
@@ -1088,6 +1095,10 @@ static CFStringRef fuxi_stream_copy_debug(FuxiBaseObjectRef obj) {
 }
 
 static NSDictionary *fuxi_default_output_configs(void);
+static float fuxi_get_torch_level(void);
+static float fuxi_get_torch_beam_width(void);
+static void fuxi_set_torch_beam_width(float bw);
+static void fuxi_set_hardware_torch_level(float level, FuxiBaseObjectRef notifyObj);
 
 static OSStatus fuxi_stream_copy_property(FuxiBaseObjectRef obj, CFStringRef key, CFAllocatorRef alloc, void *valueOut) {
     (void)alloc;
@@ -1296,6 +1307,16 @@ static OSStatus fuxi_stream_copy_property(FuxiBaseObjectRef obj, CFStringRef key
         } else {
             val = CFBridgingRetain(@"ForceFlashOff");
         }
+    } else if ([k isEqualToString:@"HasTorch"] || [k isEqualToString:@"TorchAvailable"] ||
+               [k isEqualToString:@"HasFlash"] || [k isEqualToString:@"FlashAvailable"]) {
+        val = CFRetain(st->isFront ? kCFBooleanFalse : kCFBooleanTrue);
+    } else if ([k isEqualToString:@"TorchLevel"]) {
+        float lv = st->isFront ? 0.0f : fuxi_get_torch_level();
+        val = CFBridgingRetain(@(lv));
+    } else if ([k isEqualToString:@"TorchActive"]) {
+        val = CFRetain((!st->isFront && fuxi_get_torch_level() > 0.001f) ? kCFBooleanTrue : kCFBooleanFalse);
+    } else if ([k isEqualToString:@"TorchBeamWidth"]) {
+        val = CFBridgingRetain(@(fuxi_get_torch_beam_width()));
     } else if ([k isEqualToString:@"FrameMetadataEnabled"]) {
         if (st->extraProps && CFDictionaryContainsKey((CFDictionaryRef)st->extraProps, key)) {
             CFTypeRef found = CFDictionaryGetValue((CFDictionaryRef)st->extraProps, key);
@@ -1606,6 +1627,21 @@ static OSStatus fuxi_stream_set_property(FuxiBaseObjectRef obj, CFStringRef key,
         if (value && [(__bridge id)value respondsToSelector:@selector(boolValue)]) {
             st->multiOutputEnabled = [(__bridge id)value boolValue];
         }
+    } else if ([k isEqualToString:@"TorchLevel"]) {
+        float lv = 0.0f;
+        if (value && [(__bridge id)value respondsToSelector:@selector(floatValue)]) {
+            lv = [(__bridge id)value floatValue];
+        }
+        const bool isFront = st->isFront;
+        os_unfair_lock_unlock(&st->lock);
+        if (!isFront) {
+            fuxi_set_hardware_torch_level(lv, obj);
+        }
+        return noErr;
+    } else if ([k isEqualToString:@"TorchBeamWidth"]) {
+        if (value && [(__bridge id)value respondsToSelector:@selector(floatValue)]) {
+            fuxi_set_torch_beam_width([(__bridge id)value floatValue]);
+        }
     } else if ([k isEqualToString:@"SensorRawOutputBufferPool"] ||
                [k isEqualToString:@"SensorRawOutputBufferPools"] ||
                [k isEqualToString:@"SensorRawOutputRetainedBufferCount"] ||
@@ -1893,6 +1929,73 @@ typedef struct {
     CFTypeRef extraProps;     /* CFMutableDictionaryRef */
 } FuxiDeviceStorage;
 
+static os_unfair_lock gFuxiTorchLock = OS_UNFAIR_LOCK_INIT;
+static float gFuxiTorchLevel = 0.0f;
+static float gFuxiTorchBeamWidth = 0.5f;
+static unsigned gFuxiCameraIoSvc = 0;
+static int (*gFuxiIoSetProp)(unsigned, void *, void *) = NULL;
+
+static float fuxi_get_torch_level(void) {
+    os_unfair_lock_lock(&gFuxiTorchLock);
+    float lv = gFuxiTorchLevel;
+    os_unfair_lock_unlock(&gFuxiTorchLock);
+    return lv;
+}
+
+static float fuxi_get_torch_beam_width(void) {
+    os_unfair_lock_lock(&gFuxiTorchLock);
+    float bw = gFuxiTorchBeamWidth;
+    os_unfair_lock_unlock(&gFuxiTorchLock);
+    return bw;
+}
+
+static void fuxi_set_torch_beam_width(float bw) {
+    if (bw < 0.0f) bw = 0.0f;
+    if (bw > 1.0f) bw = 1.0f;
+    os_unfair_lock_lock(&gFuxiTorchLock);
+    gFuxiTorchBeamWidth = bw;
+    os_unfair_lock_unlock(&gFuxiTorchLock);
+}
+
+static void fuxi_set_hardware_torch_level(float level, FuxiBaseObjectRef notifyObj) {
+    if (level < 0.0f) level = 0.0f;
+    if (level > 1.0f) level = 1.0f;
+    const uint32_t levelMilli = (level <= 0.001f) ? 0u : (uint32_t)(level * 1000.0f + 0.5f);
+    const float effective = (levelMilli == 0u) ? 0.0f : (float)levelMilli / 1000.0f;
+    int kr = -1;
+
+    os_unfair_lock_lock(&gFuxiTorchLock);
+    gFuxiTorchLevel = effective;
+    if (!gFuxiCameraIoSvc || !gFuxiIoSetProp) {
+        static void *sIoKit = NULL;
+        if (!sIoKit) sIoKit = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_NOW | RTLD_LOCAL);
+        if (sIoKit) {
+            if (!gFuxiIoSetProp) {
+                gFuxiIoSetProp = (int (*)(unsigned, void *, void *))dlsym(sIoKit, "IORegistryEntrySetCFProperty");
+            }
+            void *(*matching)(const char *) = (void *(*)(const char *))dlsym(sIoKit, "IOServiceMatching");
+            unsigned (*getSvc)(unsigned, void *) = (unsigned (*)(unsigned, void *))dlsym(sIoKit, "IOServiceGetMatchingService");
+            if (matching && getSvc && !gFuxiCameraIoSvc) {
+                gFuxiCameraIoSvc = getSvc(0, matching("AppleCamera"));
+            }
+        }
+    }
+    unsigned svc = gFuxiCameraIoSvc;
+    int (*setProp)(unsigned, void *, void *) = gFuxiIoSetProp;
+    os_unfair_lock_unlock(&gFuxiTorchLock);
+
+    if (svc && setProp) {
+        NSNumber *num = @(levelMilli);
+        kr = setProp(svc, (__bridge void *)@"fuxi-torch-level", (__bridge void *)num);
+    }
+    fuxi_cam_log("TorchLevel=%.3f -> levelMilli=%u (AppleCamera svc=%u kr=%d)", effective, levelMilli, svc, kr);
+
+    if (gCMNotifCenter && gCMNotifPost && notifyObj) {
+        gCMNotifPost(gCMNotifCenter(), CFSTR("TorchLevel"), notifyObj, NULL);
+        gCMNotifPost(gCMNotifCenter(), CFSTR("TorchActive"), notifyObj, NULL);
+    }
+}
+
 static NSDictionary *fuxi_device_supported_properties(void) {
     return @{
         @"SupportedPropertiesDictionary": fuxi_prop_desc(@"Collection", @"ReadOnly"),
@@ -1906,6 +2009,13 @@ static NSDictionary *fuxi_device_supported_properties(void) {
         @"SupportedISPProcessionSessionTypes": fuxi_prop_desc(@"Collection", @"ReadOnly"),
         @"MemoryPoolID": fuxi_prop_desc(@"Number", @"ReadWrite"),
         @"ClientPriority": fuxi_prop_desc(@"Number", @"ReadWrite"),
+        @"TorchLevel": fuxi_prop_desc(@"Number", @"ReadWrite"),
+        @"TorchAvailable": fuxi_prop_desc(@"Boolean", @"ReadOnly"),
+        @"TorchActive": fuxi_prop_desc(@"Boolean", @"ReadOnly"),
+        @"TorchBeamWidth": fuxi_prop_desc(@"Number", @"ReadWrite"),
+        @"HasTorch": fuxi_prop_desc(@"Boolean", @"ReadOnly"),
+        @"HasFlash": fuxi_prop_desc(@"Boolean", @"ReadOnly"),
+        @"FlashAvailable": fuxi_prop_desc(@"Boolean", @"ReadOnly"),
     };
 }
 
@@ -1962,6 +2072,15 @@ static OSStatus fuxi_device_copy_property(FuxiBaseObjectRef obj, CFStringRef key
         val = CFBridgingRetain(@[]);
     } else if ([k isEqualToString:@"ClientPriority"]) {
         val = CFBridgingRetain(@(st->clientPriority));
+    } else if ([k isEqualToString:@"TorchLevel"]) {
+        val = CFBridgingRetain(@(fuxi_get_torch_level()));
+    } else if ([k isEqualToString:@"TorchActive"]) {
+        val = CFRetain(fuxi_get_torch_level() > 0.001f ? kCFBooleanTrue : kCFBooleanFalse);
+    } else if ([k isEqualToString:@"TorchAvailable"] || [k isEqualToString:@"HasTorch"] ||
+               [k isEqualToString:@"HasFlash"] || [k isEqualToString:@"FlashAvailable"]) {
+        val = CFRetain(kCFBooleanTrue);
+    } else if ([k isEqualToString:@"TorchBeamWidth"]) {
+        val = CFBridgingRetain(@(fuxi_get_torch_beam_width()));
     } else if ([k isEqualToString:@"MemoryPoolID"]) {
         if (st->extraProps && CFDictionaryContainsKey((CFDictionaryRef)st->extraProps, key)) {
             CFTypeRef found = CFDictionaryGetValue((CFDictionaryRef)st->extraProps, key);
@@ -1999,6 +2118,18 @@ static OSStatus fuxi_device_set_property(FuxiBaseObjectRef obj, CFStringRef key,
     if ([k isEqualToString:@"ClientPriority"]) {
         if (value && [(__bridge id)value isKindOfClass:NSNumber.class]) {
             st->clientPriority = [(__bridge NSNumber *)value intValue];
+        }
+    } else if ([k isEqualToString:@"TorchLevel"]) {
+        float lv = 0.0f;
+        if (value && [(__bridge id)value respondsToSelector:@selector(floatValue)]) {
+            lv = [(__bridge id)value floatValue];
+        }
+        os_unfair_lock_unlock(&st->lock);
+        fuxi_set_hardware_torch_level(lv, obj);
+        return noErr;
+    } else if ([k isEqualToString:@"TorchBeamWidth"]) {
+        if (value && [(__bridge id)value respondsToSelector:@selector(floatValue)]) {
+            fuxi_set_torch_beam_width([(__bridge id)value floatValue]);
         }
     } else {
         if (!st->extraProps) {

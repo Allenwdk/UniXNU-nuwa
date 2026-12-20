@@ -312,6 +312,8 @@ def main():
     compile_from_record(cxx_rec, pkg / 'FuxiTouchProbe.cpp', OUT / 'FuxiTouchProbe.o', extra=touch_inc, is_cpp=True)
     compile_from_record(cxx_rec, pkg / 'FuxiButtonProbe.cpp', OUT / 'FuxiButtonProbe.o', extra=['-I', pkg], is_cpp=True)
     compile_from_record(cxx_rec, pkg / 'FuxiHapticsProbe.cpp', OUT / 'FuxiHapticsProbe.o', extra=['-I', pkg], is_cpp=True)
+    compile_from_record(cxx_rec, pkg / 'FuxiFlashProbe.cpp', OUT / 'FuxiFlashProbe.o', extra=['-I', pkg], is_cpp=True)
+    compile_from_record(cxx_rec, pkg / 'FuxiSleep.cpp', OUT / 'FuxiSleep.o', extra=['-I', pkg, '-I', ROOT / 'drivers/ArmCpu'], is_cpp=True)
     # Panel brightness (DSI DCS, boot-arg backlight=1): the service's static initializer runs from FuxiBacklightProbe between
     # preModLoad and postModLoad, so it is taken out of __mod_init_func and made global, as for NativeHidInput.
     compile_from_record(cxx_rec, pkg / 'FuxiBacklight.cpp', OUT / 'FuxiBacklight.o', extra=['-I', pkg], is_cpp=True)
@@ -440,6 +442,8 @@ def main():
         OUT / 'FuxiTouchProbe.o',
         OUT / 'FuxiButtonProbe.o',
         OUT / 'FuxiHapticsProbe.o',
+        OUT / 'FuxiFlashProbe.o',
+        OUT / 'FuxiSleep.o',
         OUT / 'FuxiBacklight.late.o',
         OUT / 'FuxiBacklightProbe.o',
         *c_objects,

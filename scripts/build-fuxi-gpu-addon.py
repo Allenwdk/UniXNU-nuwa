@@ -974,50 +974,139 @@ static void fuxiMigrateAutoLockPrefs(void) {
     if (vAc) CFRelease(vAc);
     if (vSlp) CFRelease(vSlp);
 }
+static char fuxiIdleSigKey;
+static NSString *fuxiIdleConfigSignature(id cfg) {
+    if (!cfg) return @"nil";
+    SEL idSel = @selector(identifier);
+    SEL toSel = sel_registerName("attentionLostTimeouts");
+    SEL mkSel = sel_registerName("eventMask");
+    SEL siSel = sel_registerName("samplingInterval");
+    SEL sdSel = sel_registerName("samplingDelay");
+    id ident = [cfg respondsToSelector:idSel] ? ((id (*)(id, SEL))objc_msgSend)(cfg, idSel) : nil;
+    id timeouts = [cfg respondsToSelector:toSel] ? ((id (*)(id, SEL))objc_msgSend)(cfg, toSel) : nil;
+    unsigned long long mask = [cfg respondsToSelector:mkSel] ? ((unsigned long long (*)(id, SEL))objc_msgSend)(cfg, mkSel) : 0ull;
+    double si = [cfg respondsToSelector:siSel] ? ((double (*)(id, SEL))objc_msgSend)(cfg, siSel) : 0.0;
+    double sd = [cfg respondsToSelector:sdSel] ? ((double (*)(id, SEL))objc_msgSend)(cfg, sdSel) : 0.0;
+    NSMutableArray *sortedTo = [NSMutableArray array];
+    if ([timeouts isKindOfClass:[NSSet class]]) {
+        for (id n in (NSSet *)timeouts) [sortedTo addObject:[NSString stringWithFormat:@"%.3f", [n doubleValue]]];
+    } else if ([timeouts isKindOfClass:[NSArray class]]) {
+        for (id n in (NSArray *)timeouts) [sortedTo addObject:[NSString stringWithFormat:@"%.3f", [n doubleValue]]];
+    } else if (timeouts) {
+        [sortedTo addObject:[timeouts description]];
+    }
+    [sortedTo sortUsingSelector:@selector(compare:)];
+    return [NSString stringWithFormat:@"%@|%@|0x%llx|%.3f|%.3f",
+            ident ?: @"", [sortedTo componentsJoinedByString:@","], mask, si, sd];
+}
+static BOOL fuxiFilterIdleTimerConfig(id client, id cfg, BOOL shouldReset) {
+    if (!cfg || ![cfg respondsToSelector:@selector(identifier)]) return shouldReset;
+    id ident = ((id (*)(id, SEL))objc_msgSend)(cfg, @selector(identifier));
+    if (![ident isKindOfClass:[NSString class]] ||
+        ![(NSString *)ident containsString:@"GlobalBacklightIdleTimer"]) {
+        return shouldReset;
+    }
+    // fuxi has no TrueDepth/Pearl sensor; disable attention detection on the GlobalBacklightIdleTimer
+    // configuration before sending to backboardd so AttentionAwareness uses pure HID inactivity timers.
+    SEL setAttn = sel_registerName("setActivateAttentionDetection:");
+    if ([cfg respondsToSelector:setAttn]) {
+        ((void (*)(id, SEL, BOOL))objc_msgSend)(cfg, setAttn, NO);
+    }
+    NSString *sig = fuxiIdleConfigSignature(cfg);
+    NSString *prev = (NSString *)objc_getAssociatedObject(client, &fuxiIdleSigKey);
+    const BOOL sameConfig = prev && [prev isEqualToString:sig];
+    if (!sameConfig) {
+        objc_setAssociatedObject(client, &fuxiIdleSigKey, sig, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    }
+    static os_log_t sIdleLog = NULL;
+    if (!sIdleLog) sIdleLog = os_log_create("org.unixnu.fuxi.autolock", "sb");
+    if (shouldReset && sameConfig) {
+        // SpringBoard on V57AP re-sends the identical GlobalBacklightIdleTimer config with shouldReset=YES
+        // every ~1.0s, which resets backboardd's attention-lost countdown to 0 before the 20s/30s Auto-Lock
+        // timeouts can ever fire. Real touches and button presses reset AWRemoteClient directly inside
+        // backboardd via Digitizer|Button HID events; genuine timeout/mode changes alter `sig` (or
+        // suspend/resume clears it) and still pass shouldReset=YES untouched.
+        static uint32_t sSuppressed = 0;
+        uint32_t idx = __atomic_fetch_add(&sSuppressed, 1u, __ATOMIC_RELAXED);
+        if (idx < 6u) {
+            void *bt[8] = {};
+            int nbt = backtrace(bt, 8);
+            NSMutableString *frames = [NSMutableString string];
+            for (int i = 1; i < nbt && i < 6; ++i) {
+                Dl_info dli = {};
+                if (dladdr(bt[i], &dli) && dli.dli_sname) {
+                    [frames appendFormat:@"%s%s", i > 1 ? " <- " : "", dli.dli_sname];
+                } else {
+                    [frames appendFormat:@"%s%p", i > 1 ? " <- " : "", bt[i]];
+                }
+            }
+            NSString *msg = [NSString stringWithFormat:@"FuxiAutoLock: suppress redundant reset #%u sig=%@ bt=%@",
+                             idx, sig, frames];
+            os_log_error(sIdleLog, "%{public}@", msg);
+            fuxiSendBacklightDiag(msg);
+        }
+        return NO;
+    }
+    static uint32_t sPassed = 0;
+    uint32_t pIdx = __atomic_fetch_add(&sPassed, 1u, __ATOMIC_RELAXED);
+    if (pIdx < 8u) {
+        NSString *msg = [NSString stringWithFormat:@"FuxiAutoLock: apply #%u reset=%d sig=%@",
+                         pIdx, shouldReset ? 1 : 0, sig];
+        os_log_error(sIdleLog, "%{public}@", msg);
+        fuxiSendBacklightDiag(msg);
+    }
+    return shouldReset;
+}
 static void fuxiHookIdleTimerDiag(void) {
     static BOOL hooked = NO;
     if (hooked) return;
     Class cls = objc_getClass("AWAttentionAwarenessClient");
     if (!cls) return;
-    SEL sel = sel_registerName("setConfiguration:shouldReset:error:");
-    Method m = class_getInstanceMethod(cls, sel);
-    if (!m || method_getNumberOfArguments(m) != 5) return;
+    SEL selErr = sel_registerName("setConfiguration:shouldReset:error:");
+    Method mErr = class_getInstanceMethod(cls, selErr);
+    if (!mErr || method_getNumberOfArguments(mErr) != 5) return;
     hooked = YES;
-    static os_log_t sIdleLog = NULL;
-    if (!sIdleLog) sIdleLog = os_log_create("org.unixnu.fuxi.autolock", "sb");
-    __block BOOL (*orig)(id, SEL, id, BOOL, NSError **) = (BOOL (*)(id, SEL, id, BOOL, NSError **))method_getImplementation(m);
-    method_setImplementation(m, imp_implementationWithBlock(^BOOL(id self, id cfg, BOOL shouldReset, NSError **err) {
-        static uint32_t sLogged = 0;
-        if (cfg && [cfg respondsToSelector:@selector(identifier)]) {
-            id ident = ((id (*)(id, SEL))objc_msgSend)(cfg, @selector(identifier));
-            if ([ident isKindOfClass:[NSString class]] &&
-                [(NSString *)ident containsString:@"GlobalBacklightIdleTimer"]) {
-                uint32_t idx = __atomic_fetch_add(&sLogged, 1u, __ATOMIC_RELAXED);
-                if (idx < 8u) {
-                    SEL toSel = sel_registerName("attentionLostTimeouts");
-                    SEL mkSel = sel_registerName("eventMask");
-                    id timeouts = [cfg respondsToSelector:toSel]
-                        ? ((id (*)(id, SEL))objc_msgSend)(cfg, toSel) : nil;
-                    unsigned long long mask = [cfg respondsToSelector:mkSel]
-                        ? ((unsigned long long (*)(id, SEL))objc_msgSend)(cfg, mkSel) : 0ull;
-                    void *bt[8] = {};
-                    int nbt = backtrace(bt, 8);
-                    NSMutableString *frames = [NSMutableString string];
-                    for (int i = 1; i < nbt && i < 6; ++i) {
-                        Dl_info dli = {};
-                        if (dladdr(bt[i], &dli) && dli.dli_sname) {
-                            [frames appendFormat:@"%s%s", i > 1 ? " <- " : "", dli.dli_sname];
-                        } else {
-                            [frames appendFormat:@"%s%p", i > 1 ? " <- " : "", bt[i]];
-                        }
-                    }
-                    os_log_error(sIdleLog, "FuxiAutoLock: #%u reset=%d mask=0x%llx timeouts=%{public}@ bt=%{public}@",
-                                 idx, shouldReset ? 1 : 0, mask, [timeouts description] ?: @"(nil)", frames);
-                }
-            }
+    static __thread int sInSetCfg = 0;
+    __block BOOL (*origErr)(id, SEL, id, BOOL, NSError **) = (BOOL (*)(id, SEL, id, BOOL, NSError **))method_getImplementation(mErr);
+    method_setImplementation(mErr, imp_implementationWithBlock(^BOOL(id self, id cfg, BOOL shouldReset, NSError **err) {
+        BOOL effectiveReset = shouldReset;
+        if (!sInSetCfg) {
+            sInSetCfg = 1;
+            effectiveReset = fuxiFilterIdleTimerConfig(self, cfg, shouldReset);
+            BOOL ok = origErr(self, selErr, cfg, effectiveReset, err);
+            sInSetCfg = 0;
+            return ok;
         }
-        return orig(self, sel, cfg, shouldReset, err);
+        return origErr(self, selErr, cfg, effectiveReset, err);
     }));
+    SEL sel2 = sel_registerName("setConfiguration:shouldReset:");
+    Method m2 = class_getInstanceMethod(cls, sel2);
+    if (m2 && method_getNumberOfArguments(m2) == 4) {
+        __block void (*orig2)(id, SEL, id, BOOL) = (void (*)(id, SEL, id, BOOL))method_getImplementation(m2);
+        method_setImplementation(m2, imp_implementationWithBlock(^void(id self, id cfg, BOOL shouldReset) {
+            BOOL effectiveReset = shouldReset;
+            if (!sInSetCfg) {
+                sInSetCfg = 1;
+                effectiveReset = fuxiFilterIdleTimerConfig(self, cfg, shouldReset);
+                orig2(self, sel2, cfg, effectiveReset);
+                sInSetCfg = 0;
+                return;
+            }
+            orig2(self, sel2, cfg, effectiveReset);
+        }));
+    }
+    const char *clearSels[] = {"suspendWithError:", "resumeWithError:", "invalidateWithError:"};
+    for (unsigned i = 0; i < 3; ++i) {
+        SEL cs = sel_registerName(clearSels[i]);
+        Method cm = class_getInstanceMethod(cls, cs);
+        if (cm && method_getNumberOfArguments(cm) == 3) {
+            __block BOOL (*origC)(id, SEL, NSError **) = (BOOL (*)(id, SEL, NSError **))method_getImplementation(cm);
+            method_setImplementation(cm, imp_implementationWithBlock(^BOOL(id self, NSError **err) {
+                objc_setAssociatedObject(self, &fuxiIdleSigKey, nil, OBJC_ASSOCIATION_ASSIGN);
+                return origC(self, cs, err);
+            }));
+        }
+    }
 }
 __attribute__((constructor)) static void fuxiStatusBarLayout(void) {
     fuxiHookMetalLayer();

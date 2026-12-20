@@ -29,6 +29,7 @@ extern "C" uint64_t mach_continuous_time(void);
 extern "C" void fuxi_cpufreq_display_power(bool on);
 extern "C" void fuxi_gpu_display_power(bool on);
 extern "C" void fuxi_wifi_display_power(bool on);
+extern "C" void fuxi_touch_display_power(bool on);
 static volatile uint32_t gLastLit = 0x43e;
 static volatile bool gDisplayPowered = true;
 static volatile uint64_t gDisplayOnTs = 0;
@@ -283,6 +284,7 @@ public:
         const bool wasOn = __atomic_exchange_n(&gDisplayPowered, on, __ATOMIC_ACQ_REL);
         if (on) {
             if (sleepPower) sleepPower->cancelTimeout();
+            fuxi_touch_display_power(true);
             fuxi_cpufreq_display_power(true);
             fuxi_gpu_display_power(true);
             fuxi_wifi_display_power(true);
@@ -300,6 +302,7 @@ public:
             request->setTimeoutUS(1);
             if (!wasOn) printf("[fuxi-backlight] display power ON: restoring level 0x%x\n", restore);
         } else {
+            fuxi_touch_display_power(false);
             // Do not downclock CPU/L3/GPU immediately on DisplayBrightnessFactor=0: keep full clocks until
             // SpringBoard finishes entering powerstate 0 (native_legacy_pm_observed), with a 1500 ms fallback
             // timer so an early wake press never lands in a starved mid-lock window.
@@ -314,9 +317,6 @@ public:
     }
     using IOService::copyProperty;
     OSObject *copyDisplayTimestamp() const {
-        if (!__atomic_load_n(&gDisplayPowered, __ATOMIC_ACQUIRE)) {
-            const_cast<FuxiBacklight *>(this)->onDisplayPower(true);
-        }
         uint64_t ts = __atomic_load_n(&gDisplayOnTs, __ATOMIC_ACQUIRE);
         if (!ts) {
             ts = mach_continuous_time();
@@ -391,6 +391,7 @@ public:
             if (!__atomic_load_n(&gDisplayPowered, __ATOMIC_ACQUIRE)) {
                 __atomic_store_n(&gDisplayPowered, true, __ATOMIC_RELEASE);
                 if (sleepPower) sleepPower->cancelTimeout();
+                fuxi_touch_display_power(true);
                 fuxi_cpufreq_display_power(true);
                 fuxi_gpu_display_power(true);
                 fuxi_wifi_display_power(true);
