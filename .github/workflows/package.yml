@@ -265,17 +265,7 @@ jobs:
             extra+=(--sapd-bin "$RUNNER_TEMP/fuxi-sapd" --fp-engines-dir "$RUNNER_TEMP/fp-engines")
           fi
           if [ -n "$FUXI_SENSORS_PACK_B64" ]; then
-            python3 - "$RUNNER_TEMP/sensors-pack.bin" <<'PY'
-import base64, gzip, os, pathlib, sys
-raw = base64.b64decode(os.environ["FUXI_SENSORS_PACK_B64"])
-if raw[:2] == b"\x1f\x8b":
-    raw = gzip.decompress(raw)
-if not raw.startswith(b"SSCPACK1"):
-    raise SystemExit("FUXI_SENSORS_PACK_B64 does not decode to an SSCPACK1 file")
-out = pathlib.Path(sys.argv[1])
-out.write_bytes(raw)
-print(f"staged sensors pack: {out} ({len(raw)} bytes)")
-PY
+            python3 -c 'import base64, gzip, os, pathlib, sys; raw = base64.b64decode(os.environ["FUXI_SENSORS_PACK_B64"]); raw = gzip.decompress(raw) if raw[:2] == b"\x1f\x8b" else raw; assert raw.startswith(b"SSCPACK1"), "invalid SSCPACK1"; pathlib.Path(sys.argv[1]).write_bytes(raw); print(f"staged sensors pack: {sys.argv[1]} ({len(raw)} bytes)")' "$RUNNER_TEMP/sensors-pack.bin"
             extra+=(--sensors-pack "$RUNNER_TEMP/sensors-pack.bin")
           fi
           assets="../UniXNU/out/fuxi/${{ inputs.os }}/fuxi/os-assets"
