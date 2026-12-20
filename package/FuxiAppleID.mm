@@ -3962,14 +3962,12 @@ static float fuxi_avf_level(id self, SEL _cmd) {
 }
 
 static BOOL fuxi_avf_turn_on(id self, SEL _cmd, NSError **outError) {
+    (void)self;
     (void)_cmd;
     if (outError) *outError = nil;
-    if (gFuxiTorchLevel <= 0.0f) {
-        [self willChangeValueForKey:@"flashlightLevel"];
-        gFuxiTorchLevel = 0.5f;
-        fuxi_torch_send_float(gFuxiTorchLevel);
-        [self didChangeValueForKey:@"flashlightLevel"];
-    }
+    // AVFlashlight -turnPowerOnWithError: only warms up / reserves hardware at level 0.
+    // Actual LED illumination happens when -setFlashlightLevel:withError: is called after
+    // a confirmed long-press on Lock Screen or Control Center toggle (prevents tap-flash).
     return YES;
 }
 
@@ -4002,10 +4000,7 @@ static void fuxi_sb_set_level(id self, SEL _cmd, NSUInteger level) {
 
 static void fuxi_sb_turn_on(id self, SEL _cmd, id reason) {
     if (gOrigSbOn) ((void (*)(id, SEL, id))gOrigSbOn)(self, _cmd, reason);
-    if (gFuxiTorchLevel <= 0.0f) {
-        gFuxiTorchLevel = 0.5f;
-        fuxi_torch_send_float(0.5f);
-    }
+    // Original -turnFlashlightOnForReason: drives -setLevel: / AVFlashlight -setFlashlightLevel:withError:.
 }
 
 static void fuxi_sb_turn_off(id self, SEL _cmd, id reason) {
@@ -4016,8 +4011,7 @@ static void fuxi_sb_turn_off(id self, SEL _cmd, id reason) {
 
 static void fuxi_sb_priv_on(id self, SEL _cmd) {
     if (gOrigSbPrivOn) ((void (*)(id, SEL))gOrigSbPrivOn)(self, _cmd);
-    if (gFuxiTorchLevel <= 0.0f) gFuxiTorchLevel = 0.5f;
-    fuxi_torch_send_float(gFuxiTorchLevel);
+    // Warm-up only; LED stays off until -setLevel: / -setFlashlightLevel:withError:.
 }
 
 static void fuxi_sb_priv_off(id self, SEL _cmd) {

@@ -470,8 +470,14 @@ static bool drain(Session &s) {
             if (n) {native_touch_last_x = pts[0].x; native_touch_last_y = pts[0].y;}
             native_touch_frames = native_touch_frames + 1;
             s.ditherPhase = 0;
+            int ttwX = 0, ttwY = 0;
+            if (n) {
+                fts_map_point(&s.map, pts[0].x, pts[0].y, &ttwX, &ttwY);
+                if (ttwX >= kHidXMax) ttwX = kHidXMax - 1;
+                if (ttwY >= kHidYMax) ttwY = kHidYMax - 1;
+            }
             ttwSpinLock();
-            const fuxi_ttw_action_t ttwAct = fuxi_ttw_on_touch(&gTtw, prevContacts, n, ttwNowNs());
+            const fuxi_ttw_action_t ttwAct = fuxi_ttw_on_touch_xy(&gTtw, prevContacts, n, ttwX, ttwY, ttwNowNs());
             const uint32_t wakeCount = gTtw.wake_pulses;
             ttwSpinUnlock();
             if (ttwAct == FUXI_TTW_PASS_THROUGH) {

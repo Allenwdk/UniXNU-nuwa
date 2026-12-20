@@ -44,22 +44,24 @@ static const char *const kDefaultProcesses[] = {
     "Setup", "budd", "mobileactivationd", "purplebuddy",
     "akd", "Preferences", "accountsd", "appleaccountd", "familycircled", "Family", "cdpd", "cloudd",
     "amsaccountsd", "adid", "absd", "fuxi-anisetted", "fuxi-sapd", "installd", "fairplayd.H2",
+    "PosterBoard", "chronod", "duetexpertd",
+    "WorldClockWidget", "CalculatorWidget", "LauncherControlExtension", "AccessibilityControlsExtension",
     "NativeAdrenoMetalPlugin.dylib",
 };
-static char gProcesses[64][48];
+static char gProcesses[96][48];
 static unsigned gProcessCount;
 
 static void loadProcesses(void)
 {
     FILE *f = fopen("/private/var/ngpu/etc/logdump/processes.txt", "r");
     char line[64];
-    while (f && fgets(line, sizeof line, f) && gProcessCount < 64) {
+    while (f && fgets(line, sizeof line, f) && gProcessCount < 96) {
         line[strcspn(line, "\r\n#")] = 0;
         if (line[0]) strlcpy(gProcesses[gProcessCount++], line, sizeof gProcesses[0]);
     }
     if (f) fclose(f);
     if (gProcessCount) return;
-    for (unsigned i = 0; i < sizeof kDefaultProcesses / sizeof kDefaultProcesses[0] && i < 64; ++i)
+    for (unsigned i = 0; i < sizeof kDefaultProcesses / sizeof kDefaultProcesses[0] && i < 96; ++i)
         strlcpy(gProcesses[gProcessCount++], kDefaultProcesses[i], sizeof gProcesses[0]);
 }
 
