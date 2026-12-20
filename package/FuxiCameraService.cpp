@@ -23,7 +23,7 @@ class AppleCamera : public IOService {
     OSDeclareDefaultStructors(AppleCamera)
 public:
     bool startCamera() {
-        setProperty("NativeSandboxGrantProcess", "cameracaptured,mediaserverd");
+        setProperty("NativeSandboxGrantProcess", "cameracaptured,mediaserverd,SpringBoard");
         setProperty("FuxiCameraPhase", "1-mock");
         setProperty("fuxi-torch-available", kOSBooleanTrue);
         setProperty("fuxi-torch-level", 0ULL, 32);

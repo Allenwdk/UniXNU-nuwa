@@ -120,10 +120,11 @@ on !XNU_TARGET_OS_OSX while leaving statfs(2)/fstatfs(2) MNT_UNION flags intact 
  /*
   * Attempt to pack a string. This is a special case of a variable width attribute.
   *
-@@ -1769,6 +1776,12 @@
- 			ATTR_PACK4((*abp),
--			    mp->mnt_vfsstat.f_fsid.val[0]);
-+			    FUXI_UNION_ROOT_FSID_MOUNT(mp)->mnt_vfsstat.f_fsid.val[0]);
+@@ -1767,7 +1774,13 @@
+ 	if (alp->commonattr & ATTR_CMN_DEVID) {
+ 		if (mp) { /* caller needs real devid */
+-			{ uint32_t native_rd = (uint32_t)native_reported_fsid(mp).val[0]; ATTR_PACK4((*abp), native_rd); }
++			{ uint32_t native_rd = (uint32_t)native_reported_fsid(FUXI_UNION_ROOT_FSID_MOUNT(mp)).val[0]; ATTR_PACK4((*abp), native_rd); }
  			abp->actual.commonattr |= ATTR_CMN_DEVID;
 +#if !XNU_TARGET_OS_OSX
 +		} else if (vp && fuxi_union_root_fsid_mount(vp->v_mount) != vp->v_mount) {
@@ -134,10 +135,11 @@ on !XNU_TARGET_OS_OSX while leaving statfs(2)/fstatfs(2) MNT_UNION flags intact 
  		} else if (VATTR_IS_ACTIVE(vap, va_fsid) && VATTR_IS_SUPPORTED(vap, va_fsid)) {
  			ATTR_PACK4((*abp), vap->va_fsid);
  			abp->actual.commonattr |= ATTR_CMN_DEVID;
-@@ -1788,6 +1801,11 @@
- 			ATTR_PACK8((*abp),
--			    mp->mnt_vfsstat.f_fsid);
-+			    FUXI_UNION_ROOT_FSID_MOUNT(mp)->mnt_vfsstat.f_fsid);
+@@ -1786,7 +1799,12 @@
+ 	if (alp->commonattr & ATTR_CMN_FSID) {
+ 		if (mp) { /* caller needs real fsid */
+-			{ fsid_t native_rf = native_reported_fsid(mp); ATTR_PACK8((*abp), native_rf); }
++			{ fsid_t native_rf = native_reported_fsid(FUXI_UNION_ROOT_FSID_MOUNT(mp)); ATTR_PACK8((*abp), native_rf); }
  			abp->actual.commonattr |= ATTR_CMN_FSID;
 +#if !XNU_TARGET_OS_OSX
 +		} else if (vp && fuxi_union_root_fsid_mount(vp->v_mount) != vp->v_mount) {

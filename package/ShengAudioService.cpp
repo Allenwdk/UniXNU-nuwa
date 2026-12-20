@@ -16,6 +16,7 @@
 extern "C" IOBufferMemoryDescriptor *sheng_audio_memory(uint32_t type);   // retained; null when absent
 extern "C" int sheng_audio_request(uint32_t selector);                     // 0 accepted
 extern "C" int fuxi_haptics_set(uint32_t amp, uint32_t duration_ms);       // 0 accepted
+extern "C" int fuxi_flash_set_torch(uint32_t level_milli);                 // 0 accepted (FuxiFlashProbe.cpp)
 // [0] service state (1 published; negative: the step that failed), [1] opens, [2] closes, [3] requests, [4] refused requests,
 // [5] memory maps, [6] AHSFirmwareReadyNotifier state (1 published, negative on failure)
 extern "C" {volatile int32_t native_audio_service[10];}
@@ -86,8 +87,8 @@ class ShengAudio : public IOService {
     OSDeclareDefaultStructors(ShengAudio)
 public:
     bool startAudio() {
-        // iOS's audio server is sandboxed against unknown user clients; the kernel lets these processes open this service.
-        setProperty("NativeSandboxGrantProcess", "audiomxd,mediaserverd");
+        // iOS's audio server and SpringBoard (flashlight control) are sandboxed against unknown user clients; the kernel lets these processes open this service.
+        setProperty("NativeSandboxGrantProcess", "audiomxd,mediaserverd,SpringBoard");
         setProperty("IOUserClientClass", "ShengAudioUserClient");
         registerService();
         return true;
@@ -98,10 +99,12 @@ OSDefineMetaClassAndStructors(ShengAudio, IOService)
 class ShengAudioUserClient : public IOUserClient {
     OSDeclareDefaultStructors(ShengAudioUserClient)
     task_t owner = nullptr;
+    UInt32 clientType = 0;
 public:
     bool initWithTask(task_t task, void *security, UInt32 type, OSDictionary *properties) override {
         if (!IOUserClient::initWithTask(task, security, type, properties)) return false;
         owner = task;
+        clientType = type;
         return true;
     }
     bool start(IOService *provider) override {
@@ -110,9 +113,11 @@ public:
         return true;
     }
     IOReturn clientClose() override {
-        // The plug-in's process went away or closed: nothing plays from its rings any more.
-        sheng_audio_request(ShengAudioStopOutput);
-        sheng_audio_request(ShengAudioStopInput);
+        // Only audio ring clients (type 0) own playback/capture streams; control-only clients (type 1, e.g. SpringBoard torch) must not stop audio.
+        if (clientType == 0) {
+            sheng_audio_request(ShengAudioStopOutput);
+            sheng_audio_request(ShengAudioStopInput);
+        }
         native_audio_service[2] = native_audio_service[2] + 1;
         terminate();
         return kIOReturnSuccess;
@@ -131,6 +136,11 @@ public:
             return setHostClock(owner, args->scalarInput[0]);
         if (selector == ShengAudioSetHaptic && args->scalarInputCount == 2 && !args->structureInputSize)
             return fuxi_haptics_set((uint32_t)args->scalarInput[0], (uint32_t)args->scalarInput[1]) ? kIOReturnNotReady : kIOReturnSuccess;
+        if (selector == ShengAudioSetTorch && args->scalarInputCount == 1 && !args->structureInputSize) {
+            uint32_t lvl = (uint32_t)args->scalarInput[0];
+            if (lvl > 1000u) lvl = 1000u;
+            return fuxi_flash_set_torch(lvl) ? kIOReturnIOError : kIOReturnSuccess;
+        }
         if (selector > ShengAudioStopInput || args->scalarInputCount || args->structureInputSize) return kIOReturnBadArgument;
         native_audio_service[3] = native_audio_service[3] + 1;
         if (sheng_audio_request(selector)) {native_audio_service[4] = native_audio_service[4] + 1; return kIOReturnNotReady;}
