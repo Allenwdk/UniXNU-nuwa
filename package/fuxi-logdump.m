@@ -42,10 +42,9 @@ static const char *const kDefaultProcesses[] = {
     "Music", "amsengagementd", "storekitd", "itunescloudd",
     "Journal", "Podcasts", "MobileStore", "Freeform", "Translate", "translationd", "mobileassetd",
     "Setup", "budd", "mobileactivationd", "purplebuddy",
-    "akd", "Preferences", "accountsd", "appleaccountd", "familycircled", "Family", "cdpd", "cloudd",
+    "akd", "Preferences", "accountsd", "appleaccountd", "familycircled", "Family", "cdpd",
     "amsaccountsd", "adid", "absd", "fuxi-anisetted", "fuxi-sapd", "installd", "fairplayd.H2",
-    "PosterBoard", "chronod", "duetexpertd", "siriactionsd", "fuxi-sensord",
-    "WorldClockWidget", "CalculatorWidget", "LauncherControlExtension", "AccessibilityControlsExtension",
+    "locationd", "fuxi-sensord", "Measure",
     "NativeAdrenoMetalPlugin.dylib",
 };
 static char gProcesses[96][48];

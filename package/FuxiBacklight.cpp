@@ -30,6 +30,7 @@ extern "C" void fuxi_cpufreq_display_power(bool on);
 extern "C" void fuxi_gpu_display_power(bool on);
 extern "C" void fuxi_wifi_display_power(bool on);
 extern "C" void fuxi_touch_display_power(bool on);
+extern "C" void fuxi_sensors_display_power(int on);
 static volatile uint32_t gLastLit = 0x43e;
 static volatile bool gDisplayPowered = true;
 static volatile uint64_t gDisplayOnTs = 0;
@@ -51,18 +52,19 @@ constexpr uint32_t kIntError = 1u << 24, kIntDmaDone = 1u << 0;
 // INT_CTRL mixes write-1-to-clear status bits with enables; only these are status.
 constexpr uint32_t kIntStatusBits = 0x55115501u;
 // Xiaomi 13 Samsung E6 OLED (m3-38-0c-0a) DCS 0x51 is 12-bit linear DBV: 0x002 is minimum lit, 0x7ff normal max, 0xfff HBM peak.
-// Cap normal slider at 0xbff (3071) with a perceptual cubic (t^3) curve so low slider adjustments are fine-grained without a steep
-// jump near the bottom while max remains bright.
-constexpr uint32_t kMinLevel = 2, kMaxLevel = 0xbff, kStepMs = 16;
+// Cap normal slider at 0xbff (3071) with a smooth blended perceptual curve (0.06*t + 0.30*t^2 + 0.64*t^3) so indoor low-lux
+// auto-brightness (e.g. 30-50 lux, slider ~0.08-0.15) stays legible instead of collapsing to near-black minimum 0x2.
+constexpr uint32_t kMinLevel = 4, kMaxLevel = 0xbff, kStepMs = 16;
 // The range CoreBrightness works in (sheng's values: the panel's luminance is not measured, these set the slider's scale).
 constexpr uint32_t kMinNits = 2, kMidNits = 140, kMaxNits = 500;
 
-// Perceptual cubic (t^3) curve: maps normalized t in [0..65536] smoothly onto [kMinLevel..kMaxLevel].
+// Blended perceptual curve: maps normalized t in [0..65536] monotonically onto [kMinLevel..kMaxLevel].
 static uint32_t curveLevel(uint32_t t) {
     if (t > 65536u) t = 65536u;
     const uint64_t t2 = ((uint64_t)t * t + 32768ull) >> 16;
     const uint64_t t3 = (t2 * t + 32768ull) >> 16;
-    const uint32_t level = kMinLevel + (uint32_t)((t3 * (kMaxLevel - kMinLevel) + 32768ull) >> 16);
+    const uint64_t blend = (6ull * t + 30ull * t2 + 64ull * t3 + 50ull) / 100ull;
+    const uint32_t level = kMinLevel + (uint32_t)((blend * (kMaxLevel - kMinLevel) + 32768ull) >> 16);
     return level < kMinLevel ? kMinLevel : level > kMaxLevel ? kMaxLevel : level;
 }
 
@@ -285,6 +287,7 @@ public:
         if (on) {
             if (sleepPower) sleepPower->cancelTimeout();
             fuxi_touch_display_power(true);
+            fuxi_sensors_display_power(1);
             fuxi_cpufreq_display_power(true);
             fuxi_gpu_display_power(true);
             fuxi_wifi_display_power(true);
@@ -303,6 +306,7 @@ public:
             if (!wasOn) printf("[fuxi-backlight] display power ON: restoring level 0x%x\n", restore);
         } else {
             fuxi_touch_display_power(false);
+            fuxi_sensors_display_power(0);
             // Do not downclock CPU/L3/GPU immediately on DisplayBrightnessFactor=0: keep full clocks until
             // SpringBoard finishes entering powerstate 0 (native_legacy_pm_observed), with a 1500 ms fallback
             // timer so an early wake press never lands in a starved mid-lock window.
@@ -392,6 +396,7 @@ public:
                 __atomic_store_n(&gDisplayPowered, true, __ATOMIC_RELEASE);
                 if (sleepPower) sleepPower->cancelTimeout();
                 fuxi_touch_display_power(true);
+                fuxi_sensors_display_power(1);
                 fuxi_cpufreq_display_power(true);
                 fuxi_gpu_display_power(true);
                 fuxi_wifi_display_power(true);

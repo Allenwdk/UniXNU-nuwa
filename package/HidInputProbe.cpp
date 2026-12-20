@@ -4,6 +4,7 @@
 // expected by iOS 27 backboardd.
 #include <IOKit/IOService.h>
 #include <IOKit/IOPlatformExpert.h>
+#include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOLib.h>
 #include <libkern/c++/OSMetaClass.h>
 #include <libkern/c++/OSSymbol.h>
@@ -326,5 +327,31 @@ void native_hid_input_probe(void) {
            native_hid_class_sizes[4], native_hid_class_sizes[2], native_hid_input_meta_status,
            started ? 1u : 0u, btnMetaStatus, btnStarted ? 1u : 0u);
     native_hid_checkpoint();
+}
+
+int fuxi_sensors_hid_node(const char *name) {
+    if (!name || !name[0]) return -1;
+    IORegistryEntry *product = IORegistryEntry::fromPath("/product", gIODTPlane);
+    if (!product) return -1;
+    if (IORegistryEntry *existing = product->childFromPath(name, gIODTPlane)) {
+        existing->release();
+        product->release();
+        return 0;
+    }
+    IORegistryEntry *node = OSTypeAlloc(IORegistryEntry);
+    if (!node) {
+        product->release();
+        return -1;
+    }
+    if (!node->init()) {
+        node->release();
+        product->release();
+        return -1;
+    }
+    node->setName(name, gIODTPlane);
+    const bool ok = node->attachToParent(product, gIODTPlane);
+    node->release();
+    product->release();
+    return ok ? 0 : -1;
 }
 }

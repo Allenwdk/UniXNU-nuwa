@@ -201,6 +201,7 @@ def main():
             'com.apple.private.hid.client.event-monitor': True,
             'com.apple.private.hid.client.service-protected': True,
             'com.apple.private.hid.client.admin': True,
+            'com.apple.locationd.simulation': True,
             'com.apple.security.iokit-user-client-class': ['FuxiSpuClient'],
         }))
         subprocess.run([

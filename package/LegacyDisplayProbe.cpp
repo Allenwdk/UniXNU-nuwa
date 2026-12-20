@@ -46,6 +46,7 @@ extern "C" void fuxi_gpu_display_power(bool on);
 extern "C" void fuxi_wifi_display_power(bool on);
 extern "C" void native_touch_probe(void);
 extern "C" void native_hid_input_probe(void);
+extern "C" void fuxi_cam_sensor_probe(void);
 extern "C" volatile uint32_t native_gpu_power_stage, native_gpu_metal_stage, native_gpu_probe_done;
 extern "C" int32_t native_gpu_zap[8];
 extern "C" volatile int native_gpu_addon_stage, native_gpu_addon_status;
@@ -797,6 +798,7 @@ void native_legacy_display_late_probe(void) {
     // and IONetworkStack so configd's InterfaceNamer opens it and publishes IOKit quiet.
     sheng_software_aes_probe();
     fuxi_network_stack_probe();
+    fuxi_cam_sensor_probe();
     {
         thread_t thread = nullptr;
         if (kernel_thread_start(fuxiDisplayDiagThread, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);

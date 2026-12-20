@@ -44,6 +44,8 @@ extern "C" int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint3
 // up (bit per client) | version agreed << 14 | link broken << 15, [12] channel opens nobody serves, [13] last SCM x0, [14] its x1,
 // [15] votes: lcx index | lmx index << 8 | RSC done interrupts << 16
 extern "C" {volatile int32_t native_adsp_stats[16]; char native_adsp_text[96];}
+extern "C" void fuxi_gnss_start(void);
+extern "C" void fuxi_modem_ipcc_id(uint32_t);
 
 namespace {
 enum Stage {
@@ -92,6 +94,8 @@ bool gGlinkStarted;
 QcomRscLayout gLayout;
 uint32_t gRscIrqBits;
 volatile uint32_t gPending, gRscDone;
+char gQmpReqMsg[96];
+volatile int gQmpReqState;  // 0 idle, 1 pending send, 2 sent awaiting ack, 3 done, -1 failed
 
 // ---- clients ----
 struct Message {uint32_t length; uint8_t data[SHENG_ADSP_MAX_MESSAGE];};
@@ -125,6 +129,7 @@ void ipccIrq(void *) {
         const uint32_t id = rd(gIpcc, QCOM_IPCC_RECV_ID);
         if (id == QCOM_IPCC_NONE) break;
         wr(gIpcc, QCOM_IPCC_RECV_CLEAR, id);
+        fuxi_modem_ipcc_id(id);
         if (id == qcom_ipcc_id(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_SMP2P)) bits |= kEvSmp2p;
         else if (id == qcom_ipcc_id(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_GLINK_QMP)) bits |= kEvGlink;
         else if (id == qcom_ipcc_id(QCOM_IPCC_CLIENT_AOP, QCOM_IPCC_SIGNAL_GLINK_QMP)) bits |= kEvAop;
@@ -430,7 +435,20 @@ void serviceGlink() {
     if (up && native_adsp_stats[0] >= StGlink) stage(StChannel);
 }
 void service(uint32_t bits) {
-    if (bits & kEvAop) qcom_qmp_step(&gQmp);
+    if (bits & kEvAop) {
+        qcom_qmp_step(&gQmp);
+        int st = __atomic_load_n(&gQmpReqState, __ATOMIC_ACQUIRE);
+        if (st == 1) {
+            if (gQmp.state == QcomQmpOpen && qcom_qmp_send(&gQmp, gQmpReqMsg) == QcomQmpSending) {
+                __atomic_store_n(&gQmpReqState, 2, __ATOMIC_RELEASE);
+            } else {
+                __atomic_store_n(&gQmpReqState, -1, __ATOMIC_RELEASE);
+            }
+        } else if (st == 2) {
+            if (gQmp.state == QcomQmpOpen) __atomic_store_n(&gQmpReqState, 3, __ATOMIC_RELEASE);
+            else if (gQmp.state < 0) __atomic_store_n(&gQmpReqState, -1, __ATOMIC_RELEASE);
+        }
+    }
     if (bits & (kEvSmp2p | kEvGlink)) serviceSmp2p();
     if (bits & (kEvGlink | kEvSend)) {applyClients(); serviceGlink();}
 }
@@ -731,6 +749,7 @@ void adspThread(void *, wait_result_t) {
         return;
     }
     if (!start() || !startGlink()) return;
+    fuxi_gnss_start();
     // From here on the thread only answers doorbells and client sends; with nothing pending it sleeps without a deadline, except while
     // a send waits for an intent or FIFO room (then it looks again every second).
     for (;;) {
@@ -740,6 +759,23 @@ void adspThread(void *, wait_result_t) {
     }
 }
 }  // namespace
+
+extern "C" int fuxi_adsp_qmp_send(const char *msg) {
+    if (!gClientLock || !msg || !msg[0] || gQmp.state != QcomQmpOpen) return -60;
+    IOLockLock(gClientLock);
+    strlcpy(gQmpReqMsg, msg, sizeof gQmpReqMsg);
+    __atomic_store_n(&gQmpReqState, 1, __ATOMIC_RELEASE);
+    IOLockUnlock(gClientLock);
+    wake(kEvAop);
+    for (unsigned i = 0; i < 200; ++i) {
+        int st = __atomic_load_n(&gQmpReqState, __ATOMIC_ACQUIRE);
+        if (st == 3) { __atomic_store_n(&gQmpReqState, 0, __ATOMIC_RELEASE); return 0; }
+        if (st < 0) { __atomic_store_n(&gQmpReqState, 0, __ATOMIC_RELEASE); return -61; }
+        IOSleep(10);
+    }
+    __atomic_store_n(&gQmpReqState, 0, __ATOMIC_RELEASE);
+    return -62;
+}
 
 extern "C" ShengAdspChannel *sheng_adsp_channel(const char *name, uint32_t intent_size, uint32_t intent_count, int initiator,
                                                 const ShengAdspClient *client, void *context) {

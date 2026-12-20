@@ -30,6 +30,9 @@
 #include "SensorsRpc.h"
 #include "SensorsText.h"
 #include "fuxi_sensors_hid.h"
+#include "FuxiRaiseToWakeCore.h"
+
+extern void fuxi_hid_send_wake_pulse(void);
 
 extern kern_return_t kernel_thread_start(thread_continue_t, void *, thread_t *);
 extern void thread_deallocate(thread_t);
@@ -72,6 +75,15 @@ static uint64_t gLastMagBiasSaveMs;
 static uint32_t gTestRotDelaySec;
 static uint32_t gTestRotStage;
 static int gTestRotActive;
+static FuxiRaiseToWake gRtw;
+static int gRtwReady;
+
+void
+fuxi_sensors_display_power(int on)
+{
+    if (!gRtwReady) return;
+    fuxi_rtw_set_display(&gRtw, on, fs_now_ms(NULL));
+}
 
 static const char kMagBiasDir[] = "/private/var/db";
 static const char kMagBiasPath[] = "/private/var/db/fuxi-mag-bias.bin";
@@ -207,6 +219,16 @@ op_sample(void *context, const SnsSample *s)
 {
     (void)context;
     if (!s) return;
+    if (gRtwReady) {
+        if (s->kind == PaganiSensorProximity) {
+            fuxi_rtw_set_proximity(&gRtw, s->value[0] != 0);
+        } else if (s->kind == PaganiSensorAccel) {
+            if (fuxi_rtw_on_accel(&gRtw, s->value[0], s->value[1], s->value[2], fs_now_ms(NULL))) {
+                printf("[sensors] raise-to-wake #%u (y=%d z=%d)\n", gRtw.wake_pulses, s->value[1], s->value[2]);
+                fuxi_hid_send_wake_pulse();
+            }
+        }
+    }
     fuxi_sensors_hid_dispatch_sample(s->kind, s->timestamp, s->value[0], s->value[1], s->value[2]);
 }
 
@@ -544,6 +566,8 @@ fuxi_sensors_start(void)
     if (!mode && !rpc) return;
     gStarted = 1;
     gStartMs = fs_now_ms(NULL);
+    fuxi_rtw_init(&gRtw);
+    gRtwReady = 1;
     gMode = mode;
     gRpcEnabled = (int)rpc;
     gMagPersistEnabled = 0   /* r404: fuxi-sensord keeps the bias file */;

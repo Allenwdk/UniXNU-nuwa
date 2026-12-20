@@ -90,7 +90,7 @@ void fuxi_sensor_hid_feature(int kind, const uint8_t *r, uint32_t length)
     if (gDemand) gDemand((unsigned)kind, us);
 }
 int fuxi_sensors_hid_publish(unsigned kind) {return kind < FUXI_SENSOR_HID_KINDS ? 0 : -1;}
-int fuxi_sensors_hid_node(const char *name) {(void)name; return -1;}
+/* fuxi_sensors_hid_node() is implemented in HidInputProbe.cpp (attaches /product/accel and /product/gyro in gIODTPlane). */
 
 static int32_t scaled(int32_t q16) {return (int32_t)(((int64_t)q16 * 10000) / 65536);}   /* Q16 -> units of 1e-4 */
 

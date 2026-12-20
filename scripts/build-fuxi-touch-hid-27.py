@@ -473,6 +473,7 @@ def main():
     compile_from_record(cxx_rec, pkg / 'ShengAudioService.cpp', OUT / 'ShengAudioService.o', extra=adsp_inc, is_cpp=True)
     run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
          '--globalize-symbol=__GLOBAL__sub_I_ShengAudioService.cpp', OUT / 'ShengAudioService.o', OUT / 'ShengAudioService.late.o'])
+    compile_from_record(cxx_rec, pkg / 'FuxiCamSensorProbe.cpp', OUT / 'FuxiCamSensorProbe.o', extra=adsp_inc, is_cpp=True)
     compile_from_record(cxx_rec, pkg / 'FuxiCameraProbe.cpp', OUT / 'FuxiCameraProbe.o', extra=adsp_inc, is_cpp=True)
     compile_from_record(cxx_rec, pkg / 'FuxiCameraService.cpp', OUT / 'FuxiCameraService.o', extra=adsp_inc, is_cpp=True)
     run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
@@ -490,6 +491,7 @@ def main():
         OUT / 'ShengBattery.late.o',
         OUT / 'AudioProbe.o',
         OUT / 'ShengAudioService.late.o',
+        OUT / 'FuxiCamSensorProbe.o',
         OUT / 'FuxiCameraProbe.o',
         OUT / 'FuxiCameraService.late.o',
         OUT / 'FuxiSensorsRpc.o',
@@ -497,6 +499,23 @@ def main():
         OUT / 'AdspFirmware.o',
         OUT / 'fuxi_sensors.o',
     ]
+    # SM8550 MPSS GNSS / QMI LOC transport (shares ADSP IPCC + AOP QMP; publishes FuxiGnss IOService).
+    for src in (
+        pkg / 'gnss/FuxiModemProbe.cpp',
+        pkg / 'gnss/FuxiModemRmtfs.cpp',
+        pkg / 'gnss/FuxiModemTftp.cpp',
+        pkg / 'gnss/FuxiModemFirmware.c',
+        pkg / 'gnss/FuxiRpmhCorner.c',
+        pkg / 'gnss/ModemGlink.c',
+        pkg / 'gnss/modem_qrtr.c',
+        pkg / 'gnss/fuxi_modem.c',
+        pkg / 'gnss/QcomMdt.c',
+    ):
+        cpp = src.suffix == '.cpp'
+        dst = OUT / ('gnss_' + src.stem + '.o')
+        compile_from_record(cxx_rec if cpp else bsd_rec, src, dst,
+                            extra=adsp_inc + ['-fsanitize-trap=signed-integer-overflow'], is_cpp=cpp)
+        adsp_battery_objects.append(dst)
     for src in (
         pkg / 'FatVolume.c',
         pkg / 'QcomGlink.c',
