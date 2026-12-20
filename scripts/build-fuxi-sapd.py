@@ -144,7 +144,7 @@ def patch_unicorn_ios_wx(src_dir: Path) -> None:
     )
 
 
-UNICORN_ARCHES = 'aarch64;x86_64'
+UNICORN_ARCHES = 'aarch64;x86'
 
 
 def ensure_unicorn_archive(cache_dir: Path, sdk: str) -> tuple[Path, Path]:
