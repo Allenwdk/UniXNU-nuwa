@@ -90,8 +90,6 @@ def main():
         )
 
     out = args.output.expanduser().resolve()
-    if out.exists():
-        shutil.rmtree(out)
     out.mkdir(parents=True, exist_ok=True)
 
     for name in REQUIRED:

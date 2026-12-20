@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cross-compile Unicorn Engine v2.1.1 (iOS arm64 strict W^X) and fuxi-sapd for fuxi iOS 27."""
+"""Cross-compile Unicorn Engine v2.1.1 (iOS arm64 strict W^X, dual aarch64+x86_64) and fuxi-sapd."""
 import argparse
 import os
 import shutil
@@ -144,11 +144,21 @@ def patch_unicorn_ios_wx(src_dir: Path) -> None:
     )
 
 
+UNICORN_ARCHES = 'aarch64;x86_64'
+
+
 def ensure_unicorn_archive(cache_dir: Path, sdk: str) -> tuple[Path, Path]:
     lib_path = cache_dir / 'libunicorn_all.a'
     inc_dir = cache_dir / 'include'
-    if lib_path.is_file() and (inc_dir / 'unicorn/unicorn.h').is_file():
-        print(f'Using cached Unicorn iOS arm64 archive: {lib_path}')
+    arch_marker = cache_dir / 'unicorn-arch.txt'
+    if (
+        lib_path.is_file()
+        and (inc_dir / 'unicorn/unicorn.h').is_file()
+        and (inc_dir / 'unicorn/x86.h').is_file()
+        and arch_marker.is_file()
+        and arch_marker.read_text(encoding='utf-8').strip() == UNICORN_ARCHES
+    ):
+        print(f'Using cached Unicorn iOS arm64 ({UNICORN_ARCHES}) archive: {lib_path}')
         return lib_path, inc_dir
 
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -176,7 +186,7 @@ def ensure_unicorn_archive(cache_dir: Path, sdk: str) -> tuple[Path, Path]:
             '-DBUILD_SHARED_LIBS=OFF',
             '-DUNICORN_BUILD_TESTS=OFF',
             '-DUNICORN_INSTALL=OFF',
-            '-DUNICORN_ARCH=aarch64',
+            f'-DUNICORN_ARCH={UNICORN_ARCHES}',
         ], env=env, check=True)
 
         cfg_h = build_dir / 'config-host.h'
@@ -191,6 +201,7 @@ def ensure_unicorn_archive(cache_dir: Path, sdk: str) -> tuple[Path, Path]:
             build_dir / 'libunicorn-static.a',
             build_dir / 'libunicorn-common.a',
             build_dir / 'libaarch64-softmmu.a',
+            build_dir / 'libx86_64-softmmu.a',
         ]
         for a in archives:
             if not a.is_file():
@@ -199,7 +210,7 @@ def ensure_unicorn_archive(cache_dir: Path, sdk: str) -> tuple[Path, Path]:
         tmp_lib = work / 'libunicorn_all.a'
         subprocess.run(['libtool', '-static', '-o', str(tmp_lib), *[str(a) for a in archives]], check=True)
         lipo = subprocess.check_output(['lipo', '-info', str(tmp_lib)], text=True).strip()
-        print(f'Built Unicorn archive: {lipo}')
+        print(f'Built Unicorn archive ({UNICORN_ARCHES}): {lipo}')
         if 'arm64e' in lipo or 'arm64' not in lipo:
             raise SystemExit(f'Expected pure arm64 (non-PAC) Unicorn archive, got: {lipo}')
 
@@ -207,6 +218,7 @@ def ensure_unicorn_archive(cache_dir: Path, sdk: str) -> tuple[Path, Path]:
             shutil.rmtree(inc_dir)
         shutil.copytree(src_dir / 'include', inc_dir)
         shutil.move(str(tmp_lib), str(lib_path))
+        arch_marker.write_text(UNICORN_ARCHES + '\n', encoding='utf-8')
 
     return lib_path, inc_dir
 
@@ -234,8 +246,10 @@ def main():
         return
 
     src = DEVICE / 'package/fuxi-sapd.mm'
-    if not src.is_file():
-        raise SystemExit(f'Missing {src}')
+    nac_src = DEVICE / 'package/fuxi-absinthe-nac.c'
+    for p in (src, nac_src):
+        if not p.is_file():
+            raise SystemExit(f'Missing {p}')
 
     sdk = subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip()
     lib_path, inc_dir = ensure_unicorn_archive(args.cache_dir.expanduser().resolve(), sdk)
@@ -243,20 +257,36 @@ def main():
     out = args.output.expanduser().resolve()
     out.parent.mkdir(parents=True, exist_ok=True)
     # Must compile as standard arm64 (NOT arm64e) so Unicorn JIT calls do not emit PAC BLRAAZ.
-    subprocess.run([
-        'xcrun', 'clang++',
-        '-target', 'arm64-apple-ios17.0',
-        '-isysroot', sdk,
-        '-std=c++17', '-O2', '-g0', '-fobjc-arc',
-        '-Wall', '-Wextra',
-        f'-I{inc_dir}',
-        f'-I{DEVICE / "package"}',
-        str(src),
-        str(lib_path),
-        '-framework', 'Foundation',
-        '-lpthread',
-        '-o', str(out),
-    ], check=True)
+    with tempfile.TemporaryDirectory(prefix='fuxi-sapd-obj-') as obj_td:
+        nac_obj = Path(obj_td) / 'fuxi-absinthe-nac.o'
+        subprocess.run([
+            'xcrun', 'clang',
+            '-target', 'arm64-apple-ios17.0',
+            '-isysroot', sdk,
+            '-std=c11', '-O2', '-g0',
+            '-Wall', '-Wextra', '-Werror',
+            '-DFUXI_NAC_USE_UNICORN_HEADERS=1',
+            '-isystem', str(inc_dir),
+            f'-I{DEVICE / "package"}',
+            '-c', str(nac_src),
+            '-o', str(nac_obj),
+        ], check=True)
+        subprocess.run([
+            'xcrun', 'clang++',
+            '-target', 'arm64-apple-ios17.0',
+            '-isysroot', sdk,
+            '-std=c++17', '-O2', '-g0', '-fobjc-arc',
+            '-Wall', '-Wextra',
+            '-DFUXI_NAC_USE_UNICORN_HEADERS=1',
+            '-isystem', str(inc_dir),
+            f'-I{DEVICE / "package"}',
+            str(src),
+            str(nac_obj),
+            str(lib_path),
+            '-framework', 'Foundation',
+            '-lpthread',
+            '-o', str(out),
+        ], check=True)
     out.chmod(0o755)
     lipo = subprocess.check_output(['lipo', '-info', str(out)], text=True).strip()
     if 'arm64e' in lipo or 'arm64' not in lipo:

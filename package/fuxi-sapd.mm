@@ -1,16 +1,28 @@
-// fuxi-sapd.mm — On-device FairPlay SAP (Mescal) signing daemon for fuxi iOS 27.
+// fuxi-sapd.mm — On-device FairPlay SAP (Mescal) + Absinthe/NAC signing daemon for fuxi iOS 27.
 //
-// Runs Apple Music arm64-v8a libstoreapi.so + libCoreFP.so inside a pure arm64
-// Unicorn v2.1.1 (strict W^X) sandbox, performs live FairPlay SAP v1 (mode 200)
-// handshake against Apple's setup endpoints via NSURLSession, and exposes:
-//   GET  /health  -> JSON status
-//   POST /sign    -> raw payload bytes -> 200 OK raw FairPlay SAP signature bytes
+// Dual-engine Unicorn v2.1.1 (strict W^X) sandbox on 127.0.0.1:8099:
+//   1. Absinthe/NAC (Apple ID / iCloud sign-in):
+//      Runs Apple OS X 10.9 AOSKit x86-64 Mach-O slice inside Unicorn x86-64,
+//      performs live setup.icloud.com/setup/qualify/{cert,session} handshake,
+//      and serves GET /absinthe-healthz (/healthz) + POST /absinthe-sign (/absinthe).
+//   2. FairPlay SAP (App Store / Media Services Mescal, optional when .so staged):
+//      Runs Apple Music arm64-v8a libstoreapi.so + libCoreFP.so inside Unicorn arm64,
+//      performs live FairPlay SAP v1 (mode 200) handshake, and serves
+//      POST /sign (/mescal-sign, /mescal).
+//   3. GET /health -> unified JSON status for both engines (zero boot-time network I/O).
 //
 // Compiled as standard arm64 (NOT arm64e) so Unicorn JIT calls do not emit PAC.
 
 #import <Foundation/Foundation.h>
+#include <CommonCrypto/CommonDigest.h>
 #include <os/log.h>
 #include <unicorn/unicorn.h>
+#include <unicorn/x86.h>
+
+#define FUXI_NAC_USE_UNICORN_HEADERS 1
+#include "fuxi-absinthe-nac.h"
+
+static_assert(sizeof(fuxi_uc_hook) == sizeof(uc_hook), "fuxi_uc_hook must match uc_hook");
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -804,8 +816,17 @@ struct SapService {
         }
     }
 
+    bool libs_available() const {
+        std::string core = eng.lib_dir + "/libCoreFP.so";
+        std::string store = eng.lib_dir + "/libstoreapi.so";
+        return access(core.c_str(), R_OK) == 0 && access(store.c_str(), R_OK) == 0;
+    }
+
     bool ensure_engine_locked() {
         if (engine_ready) return true;
+        if (!libs_available()) {
+            return false;
+        }
         uc_err err = uc_open(UC_ARCH_ARM64, UC_MODE_ARM, &eng.uc);
         if (err != UC_ERR_OK) {
             os_log_error(g_log, "fuxi-sapd: uc_open failed: %{public}s", uc_strerror(err));
@@ -1080,21 +1101,411 @@ struct SapService {
         return ok;
     }
 
-    std::string health_json() {
+    void snapshot_stats(bool &avail_out, bool &loaded_out, bool &ready_out,
+                        uint64_t &signed_out, uint64_t &hs_out) {
         pthread_mutex_lock(&mu);
-        char buf[256];
-        snprintf(buf, sizeof(buf),
-                 "{\"ok\":true,\"engine_loaded\":%s,\"sap_ready\":%s,\"signed\":%llu,\"handshakes\":%llu}",
-                 engine_ready ? "true" : "false",
-                 (sap_ctx != 0) ? "true" : "false",
-                 (unsigned long long)signed_count,
-                 (unsigned long long)handshake_count);
+        avail_out = libs_available();
+        loaded_out = engine_ready;
+        ready_out = (sap_ctx != 0);
+        signed_out = signed_count;
+        hs_out = handshake_count;
         pthread_mutex_unlock(&mu);
-        return std::string(buf);
     }
 };
 
 static SapService g_sap;
+
+// ============================================================================
+// On-Device Absinthe / NAC Signing Manager (Unicorn x86-64 + AOSKit_x86_64)
+// ============================================================================
+static fuxi_uc_err nac_uc_open(int arch, int mode, fuxi_uc_engine **uc) {
+    return (fuxi_uc_err)uc_open((uc_arch)arch, (uc_mode)mode, uc);
+}
+static fuxi_uc_err nac_uc_close(fuxi_uc_engine *uc) {
+    return (fuxi_uc_err)uc_close(uc);
+}
+static fuxi_uc_err nac_uc_mem_map(fuxi_uc_engine *uc, uint64_t address, uint64_t size, uint32_t perms) {
+    return (fuxi_uc_err)uc_mem_map(uc, address, (size_t)size, perms);
+}
+static fuxi_uc_err nac_uc_mem_write(fuxi_uc_engine *uc, uint64_t address, const void *bytes, uint64_t size) {
+    return (fuxi_uc_err)uc_mem_write(uc, address, bytes, (size_t)size);
+}
+static fuxi_uc_err nac_uc_mem_read(fuxi_uc_engine *uc, uint64_t address, void *bytes, uint64_t size) {
+    return (fuxi_uc_err)uc_mem_read(uc, address, bytes, (size_t)size);
+}
+static fuxi_uc_err nac_uc_reg_write(fuxi_uc_engine *uc, int regid, const void *value) {
+    return (fuxi_uc_err)uc_reg_write(uc, regid, value);
+}
+static fuxi_uc_err nac_uc_reg_read(fuxi_uc_engine *uc, int regid, void *value) {
+    return (fuxi_uc_err)uc_reg_read(uc, regid, value);
+}
+static fuxi_uc_err nac_uc_emu_start(fuxi_uc_engine *uc, uint64_t begin, uint64_t until,
+                                    uint64_t timeout, size_t count) {
+    return (fuxi_uc_err)uc_emu_start(uc, begin, until, timeout, count);
+}
+static fuxi_uc_err nac_uc_emu_stop(fuxi_uc_engine *uc) {
+    return (fuxi_uc_err)uc_emu_stop(uc);
+}
+static fuxi_uc_err nac_uc_hook_add(fuxi_uc_engine *uc, fuxi_uc_hook *hh, int type, void *callback,
+                                   void *user_data, uint64_t begin, uint64_t end, ...) {
+    return (fuxi_uc_err)uc_hook_add(uc, (uc_hook *)hh, type, callback, user_data, begin, end);
+}
+static const char *nac_uc_strerror(fuxi_uc_err code) {
+    return uc_strerror((uc_err)code);
+}
+
+static int nac_plat_fill_random(void * /*ctx*/, uint8_t *buf, size_t len) {
+    if (buf && len > 0) arc4random_buf(buf, len);
+    return 0;
+}
+static uint64_t nac_plat_now_unix_usec(void * /*ctx*/) {
+    struct timeval tv;
+    if (gettimeofday(&tv, nullptr) != 0) return 0;
+    return (uint64_t)tv.tv_sec * 1000000ULL + (uint64_t)tv.tv_usec;
+}
+static void nac_plat_log_msg(void * /*ctx*/, const char *msg) {
+    if (msg && g_log) {
+        os_log_error(g_log, "fuxi-sapd[nac]: %{public}s", msg);
+    }
+}
+
+static constexpr int64_t kNacSessionTtlMs = 540LL * 1000LL; // 9 minutes
+static NSString *const kNacCertURL    = @"https://setup.icloud.com/setup/qualify/cert?ver=P3.13.0";
+static NSString *const kNacSessionURL = @"https://setup.icloud.com/setup/qualify/session";
+static NSString *const kNacUserAgent  = @"com.apple.iCloudHelper/1.0 (Macintosh; Mac OS X 15.4; 24E263)";
+
+struct NacService {
+    pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+    std::string lib_dir = "/private/var/ngpu/fp-engines";
+    fuxi_nac_engine_t *engine = nullptr;
+    uint64_t nac_ctx = 0;
+    int64_t  nac_established_ms = 0;
+    std::vector<uint8_t> cached_cert;
+    std::string client_info;
+
+    uint64_t signed_count = 0;
+    uint64_t handshake_count = 0;
+
+    bool aoskit_available() const {
+        std::string p = lib_dir + "/AOSKit_x86_64";
+        return access(p.c_str(), R_OK) == 0;
+    }
+
+    static bool verify_sha256_hex(const uint8_t *data, size_t len, const char *expected_hex, char out_hex[65]) {
+        uint8_t digest[CC_SHA256_DIGEST_LENGTH];
+        CC_SHA256(data, (CC_LONG)len, digest);
+        static const char kHex[] = "0123456789abcdef";
+        for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; ++i) {
+            out_hex[i * 2]     = kHex[digest[i] >> 4];
+            out_hex[i * 2 + 1] = kHex[digest[i] & 0x0f];
+        }
+        out_hex[64] = '\0';
+        return strcmp(out_hex, expected_hex) == 0;
+    }
+
+    bool ensure_engine_locked() {
+        if (engine != nullptr) return true;
+        std::string path = lib_dir + "/AOSKit_x86_64";
+        FILE *f = fopen(path.c_str(), "rb");
+        if (!f) {
+            os_log_error(g_log, "fuxi-sapd[nac]: failed to open %{public}s errno=%d", path.c_str(), errno);
+            return false;
+        }
+        fseek(f, 0, SEEK_END);
+        long fsz = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        if (fsz <= 0 || fsz > 32L * 1024L * 1024L) {
+            fclose(f);
+            os_log_error(g_log, "fuxi-sapd[nac]: invalid AOSKit_x86_64 size=%ld", fsz);
+            return false;
+        }
+        std::vector<uint8_t> buf((size_t)fsz);
+        if (fread(buf.data(), 1, buf.size(), f) != buf.size()) {
+            fclose(f);
+            os_log_error(g_log, "fuxi-sapd[nac]: short read on AOSKit_x86_64");
+            return false;
+        }
+        fclose(f);
+
+        char sha_hex[65] = {0};
+        if (!verify_sha256_hex(buf.data(), buf.size(), FUXI_NAC_AOSKIT_SHA256, sha_hex)) {
+            os_log_error(g_log, "fuxi-sapd[nac]: AOSKit_x86_64 sha256 mismatch got=%{public}.16s", sha_hex);
+            return false;
+        }
+
+        fuxi_uc_api_t uc_api;
+        memset(&uc_api, 0, sizeof(uc_api));
+        uc_api.open      = nac_uc_open;
+        uc_api.close     = nac_uc_close;
+        uc_api.mem_map   = nac_uc_mem_map;
+        uc_api.mem_write = nac_uc_mem_write;
+        uc_api.mem_read  = nac_uc_mem_read;
+        uc_api.reg_write = nac_uc_reg_write;
+        uc_api.reg_read  = nac_uc_reg_read;
+        uc_api.emu_start = nac_uc_emu_start;
+        uc_api.emu_stop  = nac_uc_emu_stop;
+        uc_api.hook_add  = nac_uc_hook_add;
+        uc_api.strerror  = nac_uc_strerror;
+
+        fuxi_nac_platform_t plat = { nullptr, nac_plat_fill_random, nac_plat_now_unix_usec, nac_plat_log_msg };
+        fuxi_nac_identity_t id;
+        fuxi_nac_identity_default(&id);
+
+        char ci[256];
+        snprintf(ci, sizeof(ci), "<%s> <Mac OS X;15.4;%s> <com.apple.AOSKit/282>",
+                 id.product_name, id.os_version);
+        client_info = ci;
+
+        int rc = fuxi_nac_engine_create(&uc_api, &plat, buf.data(), buf.size(), &id, &engine);
+        if (rc != 0 || engine == nullptr) {
+            os_log_error(g_log, "fuxi-sapd[nac]: fuxi_nac_engine_create failed rc=%d", rc);
+            engine = nullptr;
+            return false;
+        }
+        os_log_error(g_log, "fuxi-sapd[nac]: Unicorn x86-64 NAC engine ready (AOSKit=%zu B sha256=%.16s model=%{public}s)",
+                     buf.size(), sha_hex, id.product_name);
+        return true;
+    }
+
+    NSData *http_sync_once(NSString *urlStr, NSString *method,
+                           NSDictionary<NSString *, NSString *> *headers,
+                           NSInteger *codeOut) {
+        if (codeOut) *codeOut = 0;
+        NSURL *url = [NSURL URLWithString:urlStr];
+        if (!url) return nil;
+        NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url
+                                                           cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
+                                                       timeoutInterval:15.0];
+        req.HTTPMethod = method;
+        [req setValue:kNacUserAgent forHTTPHeaderField:@"User-Agent"];
+        for (NSString *k in headers) {
+            [req setValue:headers[k] forHTTPHeaderField:k];
+        }
+
+        NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+        cfg.timeoutIntervalForRequest = 15.0;
+        cfg.timeoutIntervalForResource = 20.0;
+        cfg.HTTPCookieAcceptPolicy = NSHTTPCookieAcceptPolicyNever;
+        NSURLSession *sess = [NSURLSession sessionWithConfiguration:cfg];
+
+        __block NSData *respData = nil;
+        __block NSInteger status = 0;
+        __block NSError *respErr = nil;
+        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+        NSURLSessionDataTask *task = [sess dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+            respData = d;
+            respErr = e;
+            if ([r isKindOfClass:NSHTTPURLResponse.class]) {
+                status = [(NSHTTPURLResponse *)r statusCode];
+            }
+            dispatch_semaphore_signal(sem);
+        }];
+        [task resume];
+        if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(21 * NSEC_PER_SEC))) != 0) {
+            [task cancel];
+        }
+        [sess finishTasksAndInvalidate];
+
+        if (codeOut) *codeOut = status;
+        if (respErr || status != 200 || respData.length == 0) {
+            os_log_error(g_log, "fuxi-sapd[nac]: HTTP %{public}@ %{public}@ -> status=%ld err=%{public}@",
+                         method, urlStr, (long)status, respErr.localizedDescription ?: @"");
+            return nil;
+        }
+        return respData;
+    }
+
+    NSData *http_sync(NSString *urlStr, NSString *method,
+                      NSDictionary<NSString *, NSString *> *headers,
+                      NSInteger *codeOut) {
+        NSInteger code = 0;
+        NSData *res = http_sync_once(urlStr, method, headers, &code);
+        if (!res && code == 0) {
+            // Retry once on transient transport/DNS/edge-IP timeout
+            res = http_sync_once(urlStr, method, headers, &code);
+        }
+        if (codeOut) *codeOut = code;
+        return res;
+    }
+
+    void teardown_session_locked() {
+        if (nac_ctx != 0 && engine != nullptr) {
+            fuxi_nac_dispose(engine, nac_ctx);
+        }
+        nac_ctx = 0;
+        nac_established_ms = 0;
+    }
+
+    bool ensure_session_locked() {
+        if (!ensure_engine_locked()) return false;
+        int64_t now = monotonic_ms();
+        if (nac_ctx != 0 && (now - nac_established_ms) < kNacSessionTtlMs) {
+            return true;
+        }
+        teardown_session_locked();
+
+        int64_t t0 = monotonic_ms();
+        NSString *ciStr = [NSString stringWithUTF8String:client_info.c_str()] ?: @"<MacBookPro15,1> <Mac OS X;15.4;24E248> <com.apple.AOSKit/282>";
+
+        if (cached_cert.empty()) {
+            NSInteger code = 0;
+            NSData *certData = http_sync(kNacCertURL, @"GET", @{ @"X-MMe-Client-Info": ciStr }, &code);
+            if (!certData || certData.length < 100) {
+                os_log_error(g_log, "fuxi-sapd[nac]: qualify/cert failed status=%ld len=%lu",
+                             (long)code, (unsigned long)certData.length);
+                return false;
+            }
+            cached_cert.assign((const uint8_t *)certData.bytes,
+                               (const uint8_t *)certData.bytes + certData.length);
+        }
+
+        uint64_t ctx = 0;
+        uint8_t *req_bytes = nullptr;
+        size_t req_len = 0;
+        int rc = fuxi_nac_init(engine, cached_cert.data(), cached_cert.size(), &ctx, &req_bytes, &req_len);
+        if (rc != 0 || ctx == 0 || !req_bytes || req_len == 0) {
+            os_log_error(g_log, "fuxi-sapd[nac]: NACInit failed rc=%d req_len=%zu", rc, req_len);
+            fuxi_nac_free_buf(req_bytes);
+            cached_cert.clear();
+            return false;
+        }
+
+        NSString *b64Req = [[NSData dataWithBytes:req_bytes length:req_len] base64EncodedStringWithOptions:0];
+        fuxi_nac_free_buf(req_bytes);
+        if (!b64Req.length) {
+            fuxi_nac_dispose(engine, ctx);
+            return false;
+        }
+
+        NSInteger code = 0;
+        NSData *sessResp = http_sync(kNacSessionURL, @"POST", @{
+            @"X-MMe-Client-Info": ciStr,
+            @"X-MMe-Nas-Session": b64Req,
+        }, &code);
+        if (!sessResp || sessResp.length == 0) {
+            os_log_error(g_log, "fuxi-sapd[nac]: qualify/session failed status=%ld", (long)code);
+            fuxi_nac_dispose(engine, ctx);
+            return false;
+        }
+
+        id parsed = [NSJSONSerialization JSONObjectWithData:sessResp options:0 error:nil];
+        NSString *b64Sess = [parsed isKindOfClass:NSDictionary.class] ? ((NSDictionary *)parsed)[@"session-info"] : nil;
+        if (![b64Sess isKindOfClass:NSString.class] || b64Sess.length == 0) {
+            os_log_error(g_log, "fuxi-sapd[nac]: qualify/session missing session-info (len=%lu)",
+                         (unsigned long)sessResp.length);
+            fuxi_nac_dispose(engine, ctx);
+            return false;
+        }
+
+        NSData *sessData = [[NSData alloc] initWithBase64EncodedString:b64Sess
+                                                               options:NSDataBase64DecodingIgnoreUnknownCharacters];
+        if (!sessData || sessData.length == 0) {
+            os_log_error(g_log, "fuxi-sapd[nac]: invalid base64 session-info");
+            fuxi_nac_dispose(engine, ctx);
+            return false;
+        }
+
+        rc = fuxi_nac_key_establishment(engine, ctx, (const uint8_t *)sessData.bytes, sessData.length);
+        if (rc != 0) {
+            os_log_error(g_log, "fuxi-sapd[nac]: NACKeyEstablishment failed rc=%d (sess=%lu B)",
+                         rc, (unsigned long)sessData.length);
+            fuxi_nac_dispose(engine, ctx);
+            cached_cert.clear();
+            return false;
+        }
+
+        nac_ctx = ctx;
+        nac_established_ms = monotonic_ms();
+        handshake_count++;
+        os_log_error(g_log, "fuxi-sapd[nac]: NAC handshake #%llu OK in %lld ms (cert=%zu req=%zu sess=%lu)",
+                     (unsigned long long)handshake_count,
+                     (long long)(nac_established_ms - t0),
+                     cached_cert.size(), req_len, (unsigned long)sessData.length);
+        return true;
+    }
+
+    bool sign_bytes(const uint8_t *data, size_t len, std::vector<uint8_t> &sig_out) {
+        sig_out.clear();
+        pthread_mutex_lock(&mu);
+        bool ok = false;
+        for (int attempt = 0; attempt < 2 && !ok; ++attempt) {
+            if (!ensure_session_locked()) break;
+            uint8_t *sig = nullptr;
+            size_t sig_len = 0;
+            int rc = fuxi_nac_sign(engine, nac_ctx, data, len, &sig, &sig_len);
+            if (rc == 0 && sig != nullptr && sig_len > 0) {
+                sig_out.assign(sig, sig + sig_len);
+                fuxi_nac_free_buf(sig);
+                signed_count++;
+                unsigned sig_type = sig_out[0];
+                if (signed_count <= 10 || (signed_count % 25) == 0) {
+                    os_log_error(g_log, "fuxi-sapd[nac]: signed #%llu (%zu B -> %zu B, type=0x%02x)",
+                                 (unsigned long long)signed_count, len, sig_len, sig_type);
+                }
+                ok = true;
+            } else {
+                fuxi_nac_free_buf(sig);
+                os_log_error(g_log, "fuxi-sapd[nac]: NACSign attempt=%d failed rc=%d len=%zu; refreshing session",
+                             attempt, rc, sig_len);
+                teardown_session_locked();
+                cached_cert.clear();
+            }
+        }
+        pthread_mutex_unlock(&mu);
+        return ok;
+    }
+
+    void snapshot_stats(bool &avail_out, bool &loaded_out, bool &ready_out,
+                        uint64_t &signed_out, uint64_t &hs_out) {
+        pthread_mutex_lock(&mu);
+        avail_out = aoskit_available();
+        loaded_out = (engine != nullptr);
+        ready_out = (nac_ctx != 0);
+        signed_out = signed_count;
+        hs_out = handshake_count;
+        pthread_mutex_unlock(&mu);
+    }
+
+    void shutdown() {
+        pthread_mutex_lock(&mu);
+        teardown_session_locked();
+        if (engine != nullptr) {
+            fuxi_nac_engine_destroy(engine);
+            engine = nullptr;
+        }
+        pthread_mutex_unlock(&mu);
+    }
+};
+
+static NacService g_nac;
+
+static std::string build_unified_health_json() {
+    bool sap_avail = false, sap_loaded = false, sap_ready = false;
+    uint64_t sap_signed = 0, sap_hs = 0;
+    g_sap.snapshot_stats(sap_avail, sap_loaded, sap_ready, sap_signed, sap_hs);
+
+    bool nac_avail = false, nac_loaded = false, nac_ready = false;
+    uint64_t nac_signed = 0, nac_hs = 0;
+    g_nac.snapshot_stats(nac_avail, nac_loaded, nac_ready, nac_signed, nac_hs);
+
+    char buf[512];
+    snprintf(buf, sizeof(buf),
+             "{\"ok\":true,\"sap_available\":%s,\"engine_loaded\":%s,\"sap_ready\":%s,"
+             "\"signed\":%llu,\"handshakes\":%llu,"
+             "\"nac_available\":%s,\"nac_engine_loaded\":%s,\"nac_ready\":%s,"
+             "\"nac_signed\":%llu,\"nac_handshakes\":%llu}",
+             sap_avail ? "true" : "false",
+             sap_loaded ? "true" : "false",
+             sap_ready ? "true" : "false",
+             (unsigned long long)sap_signed,
+             (unsigned long long)sap_hs,
+             nac_avail ? "true" : "false",
+             nac_loaded ? "true" : "false",
+             nac_ready ? "true" : "false",
+             (unsigned long long)nac_signed,
+             (unsigned long long)nac_hs);
+    return std::string(buf);
+}
 
 // ============================================================================
 // Minimal Local HTTP Server on 127.0.0.1:8099
@@ -1186,7 +1597,7 @@ static bool recv_http_request(int cfd, std::string &method_out, std::string &pat
 
 static void handle_client(int cfd) {
     @autoreleasepool {
-        struct timeval tv = {20, 0};
+        struct timeval tv = {30, 0};
         (void)setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
         (void)setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 
@@ -1203,13 +1614,53 @@ static void handle_client(int cfd) {
         }
 
         if (fuxi_ani_path_is_endpoint(path.c_str(), "/health")) {
-            std::string h = g_sap.health_json();
+            std::string h = build_unified_health_json();
             send_http_response(cfd, 200, "OK", "application/json", h.data(), h.size());
             close(cfd);
             return;
         }
 
-        if (fuxi_ani_path_is_endpoint(path.c_str(), "/sign")) {
+        if (fuxi_ani_path_is_endpoint(path.c_str(), "/absinthe-healthz") ||
+            fuxi_ani_path_is_endpoint(path.c_str(), "/healthz")) {
+            bool nac_ok = g_nac.aoskit_available();
+            bool mescal_ok = g_sap.libs_available();
+            char buf[192];
+            int n = snprintf(buf, sizeof(buf),
+                             "{\"status\":\"%s\",\"engine\":\"fuxi-sapd-nac\",\"aoskit\":%s,\"mescal\":%s}",
+                             nac_ok ? "ok" : "unavailable",
+                             nac_ok ? "true" : "false",
+                             mescal_ok ? "true" : "false");
+            if (nac_ok) {
+                send_http_response(cfd, 200, "OK", "application/json", buf, (size_t)n);
+            } else {
+                send_http_response(cfd, 503, "Service Unavailable", "application/json", buf, (size_t)n);
+            }
+            close(cfd);
+            return;
+        }
+
+        if (fuxi_ani_path_is_endpoint(path.c_str(), "/absinthe-sign") ||
+            fuxi_ani_path_is_endpoint(path.c_str(), "/absinthe")) {
+            if (method != "POST") {
+                const char *m = "{\"error\":\"method_not_allowed\"}";
+                send_http_response(cfd, 405, "Method Not Allowed", "application/json", m, strlen(m));
+                close(cfd);
+                return;
+            }
+            std::vector<uint8_t> sig;
+            if (g_nac.sign_bytes(body.data(), body.size(), sig) && !sig.empty()) {
+                send_http_response(cfd, 200, "OK", "application/octet-stream", sig.data(), sig.size());
+            } else {
+                const char *m = "{\"error\":\"nac_sign_failed\"}";
+                send_http_response(cfd, 503, "Service Unavailable", "application/json", m, strlen(m));
+            }
+            close(cfd);
+            return;
+        }
+
+        if (fuxi_ani_path_is_endpoint(path.c_str(), "/sign") ||
+            fuxi_ani_path_is_endpoint(path.c_str(), "/mescal-sign") ||
+            fuxi_ani_path_is_endpoint(path.c_str(), "/mescal")) {
             if (method != "POST") {
                 const char *m = "{\"error\":\"method_not_allowed\"}";
                 send_http_response(cfd, 405, "Method Not Allowed", "application/json", m, strlen(m));
@@ -1245,6 +1696,7 @@ int main(int argc, char **argv) {
 
     g_log = os_log_create("org.unixnu.fuxi.sapd", "daemon");
     g_sap.eng.lib_dir = "/private/var/ngpu/fp-engines";
+    g_nac.lib_dir = "/private/var/ngpu/fp-engines";
     uint16_t port = 8099;
 
     for (int i = 1; i < argc; ++i) {
@@ -1253,6 +1705,7 @@ int main(int argc, char **argv) {
             if (p > 0 && p <= 65535) port = (uint16_t)p;
         } else if (strcmp(argv[i], "--lib-dir") == 0 && i + 1 < argc) {
             g_sap.eng.lib_dir = argv[++i];
+            g_nac.lib_dir = g_sap.eng.lib_dir;
         } else if (strcmp(argv[i], "--state-dir") == 0 && i + 1 < argc) {
             g_sap.state_dir = argv[++i];
         }
@@ -1283,8 +1736,9 @@ int main(int argc, char **argv) {
         return 3;
     }
 
-    os_log_error(g_log, "fuxi-sapd: listening on 127.0.0.1:%u lib_dir=%{public}s",
-                 (unsigned)port, g_sap.eng.lib_dir.c_str());
+    os_log_error(g_log, "fuxi-sapd: listening on 127.0.0.1:%u lib_dir=%{public}s nac=%d sap=%d",
+                 (unsigned)port, g_sap.eng.lib_dir.c_str(),
+                 g_nac.aoskit_available() ? 1 : 0, g_sap.libs_available() ? 1 : 0);
 
     while (!g_stop) {
         struct pollfd pfd = { lfd, POLLIN, 0 };
@@ -1306,6 +1760,7 @@ int main(int argc, char **argv) {
     }
 
     close(lfd);
+    g_nac.shutdown();
     os_log_error(g_log, "fuxi-sapd: clean shutdown");
     return 0;
 }

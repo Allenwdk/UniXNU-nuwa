@@ -249,8 +249,9 @@ static id fuxi_fp_device_type(id self, SEL _cmd) {
 // ============================================================================
 // 4. Redwood Anisette Client (127.0.0.1:6969) + AppleAccount / Absinthe Hooks
 // ============================================================================
-static IMP gOrigAaSerial, gOrigAaResponseInit, gOrigAaUrlRequest, gOrigAaSigner;
-static BOOL gHookedAaSigner, gHookedAaAddAbsinthe, gHookedAaSerial, gHookedAaResponse, gHookedAaUrlRequest;
+static IMP gOrigAaSerial, gOrigAaResponseInit, gOrigAaUrlRequest, gOrigAaLoginDelUrlReq, gOrigAaLoginAcctUrlReq, gOrigAaSigner;
+static BOOL gHookedAaSigner, gHookedAaAddAbsinthe, gHookedAaSerial, gHookedAaResponse, gHookedAaUrlRequest, gHookedAaLoginDelUrlReq, gHookedAaLoginAcctUrlReq;
+static __thread int tInAaUrlReq = 0;
 
 static NSDictionary *fuxi_fetch_anisette(void) {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
@@ -349,7 +350,8 @@ static BOOL fuxi_proc_wants_icloud_align(void) {
     if (!p) return NO;
     return !strcmp(p, "akd") || !strcmp(p, "accountsd") ||
            !strcmp(p, "appleaccountd") || !strcmp(p, "Preferences") ||
-           !strcmp(p, "ind") || !strcmp(p, "familycircled") || !strcmp(p, "cloudd");
+           !strcmp(p, "ind") || !strcmp(p, "familycircled") || !strcmp(p, "cloudd") ||
+           !strcmp(p, "cdpd") || !strcmp(p, "Setup") || !strcmp(p, "PurpleBuddy");
 }
 
 static BOOL fuxi_host_is_icloud(NSString *host) {
@@ -370,9 +372,15 @@ static BOOL fuxi_host_is_gsa(NSString *host, NSString *urlStr) {
 
 static void fuxi_align_icloud_mreq(NSMutableURLRequest *mreq);
 
-static NSURLRequest *fuxi_aa_url_request(id self, SEL _cmd) {
-    auto orig = (NSURLRequest *(*)(id, SEL))gOrigAaUrlRequest;
+static NSURLRequest *fuxi_aa_url_request_common(IMP origImp, id self, SEL _cmd) {
+    auto orig = (NSURLRequest *(*)(id, SEL))origImp;
+    if (!orig) return nil;
+    if (tInAaUrlReq > 0) {
+        return orig(self, _cmd);
+    }
+    tInAaUrlReq++;
     NSURLRequest *req = orig(self, _cmd);
+    tInAaUrlReq--;
     if (!req || !req.URL) return req;
     NSString *urlStr = req.URL.absoluteString ?: @"";
     NSString *host = req.URL.host ?: @"";
@@ -399,9 +407,21 @@ static NSURLRequest *fuxi_aa_url_request(id self, SEL _cmd) {
     return req;
 }
 
-static void fuxi_load_absinthe_relay(char *hostOut, size_t hostCap, uint16_t *portOut) {
-    strlcpy(hostOut, "192.168.1.25", hostCap);
-    *portOut = 16969;
+static NSURLRequest *fuxi_aa_url_request(id self, SEL _cmd) {
+    return fuxi_aa_url_request_common(gOrigAaUrlRequest, self, _cmd);
+}
+
+static NSURLRequest *fuxi_aa_login_delegates_url_request(id self, SEL _cmd) {
+    return fuxi_aa_url_request_common(gOrigAaLoginDelUrlReq, self, _cmd);
+}
+
+static NSURLRequest *fuxi_aa_login_account_url_request(id self, SEL _cmd) {
+    return fuxi_aa_url_request_common(gOrigAaLoginAcctUrlReq, self, _cmd);
+}
+
+static BOOL fuxi_load_absinthe_relay(char *hostOut, size_t hostCap, uint16_t *portOut) {
+    if (hostOut && hostCap > 0) hostOut[0] = '\0';
+    if (portOut) *portOut = 16969;
     static const char *const kPaths[] = {
         "/private/var/db/fuxi-absinthe-relay.txt",
         "/private/var/ngpu/etc/absinthe-relay.txt",
@@ -425,8 +445,9 @@ static void fuxi_load_absinthe_relay(char *hostOut, size_t hostCap, uint16_t *po
         if (!line[0]) continue;
         strlcpy(hostOut, line, hostCap);
         *portOut = port;
-        return;
+        return YES;
     }
+    return NO;
 }
 
 static int fuxi_connect_timeout(const char *host, uint16_t port, int timeout_ms, int *errOut) {
@@ -574,53 +595,78 @@ static BOOL fuxi_absinthe_relay_reachable(void) {
         return sLastOk;
     }
     int st = 0, err = 0;
-    /* Prefer unsandboxed local fuxi-anisetted proxy (127.0.0.1:6969/absinthe-healthz) so
-     * sandboxed daemons like accountsd/cloudd/appstored never hit errno=1 (EPERM) on LAN. */
-    NSData *body = fuxi_http_request_raw("127.0.0.1", 6969, "GET", "/absinthe-healthz", nil, 1000, 6, &st, &err);
+    const char *src = "none";
+    /* 1. Prefer direct on-device fuxi-sapd NAC engine (127.0.0.1:8099/absinthe-healthz). */
+    NSData *body = fuxi_http_request_raw("127.0.0.1", 8099, "GET", "/absinthe-healthz", nil, 1000, 3, &st, &err);
     BOOL ok = (st == 200 && body.length > 0);
-    if (!ok && (st == 0 || st == 404)) {
-        char host[64] = {0};
-        uint16_t port = 16969;
-        fuxi_load_absinthe_relay(host, sizeof(host), &port);
-        body = fuxi_http_request_raw(host, port, "GET", "/healthz", nil, 2500, 3, &st, &err);
+    if (ok) {
+        src = "sapd";
+    } else {
+        /* 2. Fallback via unsandboxed local fuxi-anisetted proxy (127.0.0.1:6969/absinthe-healthz). */
+        body = fuxi_http_request_raw("127.0.0.1", 6969, "GET", "/absinthe-healthz", nil, 1000, 6, &st, &err);
         ok = (st == 200 && body.length > 0);
+        if (ok) {
+            src = "anisetted";
+        } else if (st == 0 || st == 404 || st == 503) {
+            /* 3. Optional legacy LAN relay ONLY when explicitly configured in absinthe-relay.txt. */
+            char host[64] = {0};
+            uint16_t port = 16969;
+            if (fuxi_load_absinthe_relay(host, sizeof(host), &port)) {
+                body = fuxi_http_request_raw(host, port, "GET", "/healthz", nil, 2500, 3, &st, &err);
+                ok = (st == 200 && body.length > 0);
+                if (ok) src = "relay";
+            }
+        }
     }
     sLastCheckMs = nowMs;
     sLastOk = ok;
     if (!ok) {
-        os_log_error(gLog, "FuxiAppleID: absinthe relay /healthz unreachable (http=%d errno=%d)", st, err);
+        os_log_error(gLog, "FuxiAppleID: absinthe NAC /healthz unreachable (http=%d errno=%d)", st, err);
     } else {
-        os_log_error(gLog, "FuxiAppleID: absinthe relay /healthz OK");
+        os_log_error(gLog, "FuxiAppleID: absinthe NAC /healthz OK (src=%{public}s)", src);
     }
     return ok;
 }
 
-static NSData *fuxi_relay_absinthe_sign(NSData *payload) {
-    if (!payload) return nil;
+static NSData *fuxi_relay_absinthe_sign(NSData *payload, const char **srcOut) {
+    if (srcOut) *srcOut = "none";
+    NSData *input = payload ?: [NSData data];
     int st = 0, err = 0;
-    NSData *sig = fuxi_http_request_raw("127.0.0.1", 6969, "POST", "/absinthe-sign", payload, 1500, 22, &st, &err);
+    /* 1. Direct on-device fuxi-sapd NAC signer (127.0.0.1:8099/absinthe-sign). */
+    NSData *sig = fuxi_http_request_raw("127.0.0.1", 8099, "POST", "/absinthe-sign", input, 1000, 30, &st, &err);
     if (st == 200 && sig.length > 0) {
+        if (srcOut) *srcOut = "sapd";
         return sig;
     }
-    if (st == 0 || st == 404) {
+    /* 2. On-device fuxi-anisetted proxy (127.0.0.1:6969/absinthe-sign -> sapd/relay). */
+    sig = fuxi_http_request_raw("127.0.0.1", 6969, "POST", "/absinthe-sign", input, 1500, 30, &st, &err);
+    if (st == 200 && sig.length > 0) {
+        if (srcOut) *srcOut = "anisetted";
+        return sig;
+    }
+    /* 3. Optional legacy LAN relay ONLY when explicitly configured in absinthe-relay.txt. */
+    if (st == 0 || st == 404 || st == 503) {
         char host[64] = {0};
         uint16_t port = 16969;
-        fuxi_load_absinthe_relay(host, sizeof(host), &port);
-        sig = fuxi_http_request_raw(host, port, "POST", "/absinthe-sign", payload, 3000, 15, &st, &err);
-        if (st == 200 && sig.length > 0) {
-            return sig;
+        if (fuxi_load_absinthe_relay(host, sizeof(host), &port)) {
+            sig = fuxi_http_request_raw(host, port, "POST", "/absinthe-sign", input, 3000, 20, &st, &err);
+            if (st == 200 && sig.length > 0) {
+                if (srcOut) *srcOut = "relay";
+                return sig;
+            }
         }
     }
-    os_log_error(gLog, "FuxiAppleID: AAAbsintheSigner relay sign failed (http=%d errno=%d)", st, err);
+    os_log_error(gLog, "FuxiAppleID: AAAbsintheSigner NAC sign failed (http=%d errno=%d)", st, err);
     return nil;
 }
 
 static void fuxi_aa_signer_sig_for_data(id self, SEL _cmd, NSData *data, void (^completion)(NSData *sig, NSError *err)) {
     (void)self;
     (void)_cmd;
-    NSData *copy = [data copy];
+    NSData *copy = data ? [data copy] : [NSData data];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSData *sig = fuxi_relay_absinthe_sign(copy);
+        const char *src = "none";
+        NSData *sig = fuxi_relay_absinthe_sign(copy, &src);
         char inPreview[49] = {0};
         const uint8_t *inBytes = (const uint8_t *)copy.bytes;
         NSUInteger nPrev = copy.length < 24 ? copy.length : 24;
@@ -628,8 +674,8 @@ static void fuxi_aa_signer_sig_for_data(id self, SEL _cmd, NSData *data, void (^
             snprintf(inPreview + i * 2, 3, "%02x", inBytes[i]);
         }
         unsigned sigType = (sig.length > 0) ? ((const uint8_t *)sig.bytes)[0] : 0u;
-        os_log_error(gLog, "FuxiAppleID: AAAbsintheSigner RELAY signed %lu bytes (hex=%{public}s) -> sigLen=%lu type=0x%02x",
-               (unsigned long)copy.length, inPreview, (unsigned long)sig.length, sigType);
+        os_log_error(gLog, "FuxiAppleID: AAAbsintheSigner NAC signed %lu bytes (hex=%{public}s) -> sigLen=%lu type=0x%02x src=%{public}s",
+               (unsigned long)copy.length, inPreview, (unsigned long)sig.length, sigType, src);
         if (completion) completion(sig, nil);
     });
 }
@@ -2003,11 +2049,10 @@ static NSData *fuxi_sapd_sign(NSData *payload) {
         }
         return sig;
     }
-    if (st2 == 0 || st2 == 404) {
+    if (st2 == 0 || st2 == 404 || st2 == 503) {
         char host[64] = {0};
         uint16_t port = 16969;
-        fuxi_load_absinthe_relay(host, sizeof(host), &port);
-        if (host[0] != '\0') {
+        if (fuxi_load_absinthe_relay(host, sizeof(host), &port) && host[0] != '\0') {
             sig = fuxi_http_request_raw(host, port, "POST", "/mescal-sign", payload, 2500, 15, &st3, &err3);
             if (st3 == 200 && sig.length > 0) {
                 __atomic_store_n(&gMescalRelayDeadUntilMs, 0LL, __ATOMIC_RELAXED);
@@ -2823,6 +2868,10 @@ static void fuxi_install_hooks(void) {
         fuxi_swizzle(aaResp, "initWithHTTPResponse:data:bodyIsPlist:", (IMP)fuxi_aa_response_init, &gOrigAaResponseInit, &gHookedAaResponse, "-[AAResponse initWithHTTPResponse:data:bodyIsPlist:]");
         Class aaReq = objc_getClass("AARequest");
         fuxi_swizzle(aaReq, "urlRequest", (IMP)fuxi_aa_url_request, &gOrigAaUrlRequest, &gHookedAaUrlRequest, "-[AARequest urlRequest]");
+        Class aaLoginDel = objc_getClass("AALoginDelegatesRequest");
+        fuxi_swizzle(aaLoginDel, "urlRequest", (IMP)fuxi_aa_login_delegates_url_request, &gOrigAaLoginDelUrlReq, &gHookedAaLoginDelUrlReq, "-[AALoginDelegatesRequest urlRequest]");
+        Class aaLoginAcct = objc_getClass("AALoginAccountRequest");
+        fuxi_swizzle(aaLoginAcct, "urlRequest", (IMP)fuxi_aa_login_account_url_request, &gOrigAaLoginAcctUrlReq, &gHookedAaLoginAcctUrlReq, "-[AALoginAccountRequest urlRequest]");
         Class aaCtx = objc_getClass("AAURLSessionContext");
         fuxi_swizzle(aaCtx, "URLSession:task:getAppleIDHeadersForResponse:completionHandler:", (IMP)fuxi_aa_ctx_appleid_hdrs, &gOrigAaCtxAppleIdHdrs, &gHookedAaCtxAppleIdHdrs, "-[AAURLSessionContext URLSession:task:getAppleIDHeadersForResponse:completionHandler:]");
         fuxi_swizzle(aaCtx, "_additionalAbsintheHeadersForData:withFlowID:completion:", (IMP)fuxi_aa_ctx_absinthe_hdrs, &gOrigAaCtxAbsintheHdrs, &gHookedAaCtxAbsintheHdrs, "-[AAURLSessionContext _additionalAbsintheHeadersForData:withFlowID:completion:]");
@@ -3673,7 +3722,8 @@ __attribute__((constructor)) static void fuxi_appleid_init(void) {
     } else if (!strcmp(prog, "Weather") || !strcmp(prog, "weatherd") || !strcmp(prog, "WeatherWidget") ||
                !strcmp(prog, "Stocks") || !strcmp(prog, "StocksWidget")) {
         gRoles = kRoleMescal;
-    } else if (!strcmp(prog, "ind") || !strcmp(prog, "familycircled") || !strcmp(prog, "cloudd")) {
+    } else if (!strcmp(prog, "ind") || !strcmp(prog, "familycircled") || !strcmp(prog, "cloudd") ||
+               !strcmp(prog, "cdpd") || !strcmp(prog, "Setup") || !strcmp(prog, "PurpleBuddy")) {
         gRoles = kRoleKeychain | kRoleAbsinthe | kRoleAnisette;
     } else if (!strcmp(prog, "installd")) {
         gRoles = kRoleInstalld;

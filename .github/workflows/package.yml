@@ -26,7 +26,7 @@ on:
         type: boolean
         default: false
       absinthe_relay:
-        description: "Optional Mac LAN Absinthe relay host[:port] for Apple ID / iCloud login (e.g. 192.168.1.25:16969)"
+        description: "Optional legacy LAN Absinthe relay host[:port] fallback (on-device NAC via fuxi-sapd + AOSKit_x86_64 is enabled by default)"
         type: string
         default: ""
       fp_engines_url:
@@ -206,13 +206,29 @@ jobs:
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
           fi
-      - name: restore unicorn ios arm64 cache
-        if: ${{ !inputs.root_image_only && steps.fp-engines-check.outputs.enabled == 'true' }}
+      - name: restore unicorn ios dual-arch cache
+        if: ${{ !inputs.root_image_only }}
         uses: actions/cache@v4
         with:
           path: UniXNU-fuxi/.cache/unicorn-ios
-          key: fuxi-unicorn-ios-arm64-v1-${{ hashFiles('UniXNU-fuxi/scripts/build-fuxi-sapd.py') }}
-      - name: build fuxi-sapd and stage FairPlay SAP libraries
+          key: fuxi-unicorn-ios-dual-v2-${{ hashFiles('UniXNU-fuxi/scripts/build-fuxi-sapd.py') }}
+      - name: restore aoskit x86_64 cache
+        if: ${{ !inputs.root_image_only }}
+        uses: actions/cache@v4
+        with:
+          path: UniXNU-fuxi/.cache/aoskit
+          key: fuxi-aoskit-x86_64-v1-${{ hashFiles('UniXNU-fuxi/scripts/fetch-aoskit.py') }}
+      - name: build fuxi-sapd and stage on-device NAC AOSKit
+        if: ${{ !inputs.root_image_only }}
+        working-directory: UniXNU-fuxi
+        run: |
+          python3 scripts/fetch-aoskit.py \
+            --cache-dir .cache/aoskit \
+            --output "$RUNNER_TEMP/fp-engines"
+          python3 scripts/build-fuxi-sapd.py \
+            --cache-dir .cache/unicorn-ios \
+            --output "$RUNNER_TEMP/fuxi-sapd"
+      - name: stage optional FairPlay SAP libraries
         if: ${{ !inputs.root_image_only && steps.fp-engines-check.outputs.enabled == 'true' }}
         working-directory: UniXNU-fuxi
         env:
@@ -229,9 +245,6 @@ jobs:
           fi
           python3 scripts/extract-fp-engines.py "$archive" "$RUNNER_TEMP/fp-engines"
           rm -f "$archive"
-          python3 scripts/build-fuxi-sapd.py \
-            --cache-dir .cache/unicorn-ios \
-            --output "$RUNNER_TEMP/fuxi-sapd"
       - name: gpu addon and owner trust
         if: ${{ !inputs.root_image_only }}
         working-directory: UniXNU-fuxi

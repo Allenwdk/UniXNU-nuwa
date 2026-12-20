@@ -1616,11 +1616,11 @@ send_http_binary(int cfd, int status, const char *reason, const uint8_t *data, s
     if (data && len > 0u) send_all(cfd, data, len);
 }
 
-static void
+static bool
 absinthe_relay_load(char *host_out, size_t host_cap, uint16_t *port_out)
 {
-    strlcpy(host_out, "192.168.1.25", host_cap);
-    *port_out = 16969u;
+    if (host_out && host_cap > 0u) host_out[0] = '\0';
+    if (port_out) *port_out = 16969u;
     static const char *const kPaths[] = {
         "/private/var/db/fuxi-absinthe-relay.txt",
         "/private/var/ngpu/etc/absinthe-relay.txt",
@@ -1644,8 +1644,9 @@ absinthe_relay_load(char *host_out, size_t host_cap, uint16_t *port_out)
         if (!line[0]) continue;
         strlcpy(host_out, line, host_cap);
         *port_out = port;
-        return;
+        return true;
     }
+    return false;
 }
 
 static int
@@ -1765,13 +1766,18 @@ absinthe_forward_http(const char *method, const char *req_path,
 {
     char host[64] = {0};
     uint16_t port = 16969u;
-    absinthe_relay_load(host, sizeof(host), &port);
+    if (!absinthe_relay_load(host, sizeof(host), &port)) {
+        resp_body_out.clear();
+        if (err_out) *err_out = ENOENT;
+        return false;
+    }
     return http_forward_to_host(host, port, method, req_path, req_body, req_len,
                                 conn_timeout_ms, io_timeout_sec, retry_timeout,
                                 resp_body_out, err_out);
 }
 
 static int64_t g_local_sapd_dead_until_ms = 0LL;
+static int64_t g_local_nac_dead_until_ms = 0LL;
 
 static const char *
 http_reason(int status)
@@ -1925,12 +1931,15 @@ handle_client(int cfd)
             close(cfd);
             return;
         }
-        if (fuxi_ani_path_is_endpoint(path, "/mescal-sign")) {
+        if (fuxi_ani_path_is_endpoint(path, "/mescal-sign") ||
+            fuxi_ani_path_is_endpoint(path, "/mescal")) {
             if (strcmp(method, "POST") != 0) {
                 send_http_json(cfd, 405, "Method Not Allowed", "{\"error\":\"method_not_allowed\"}");
                 close(cfd);
                 return;
             }
+            struct timeval ltv = {30, 0};
+            (void)setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, &ltv, sizeof(ltv));
             std::vector<uint8_t> sig;
             int err = 0;
             const char *src = "none";
@@ -1962,36 +1971,69 @@ handle_client(int cfd)
             close(cfd);
             return;
         }
-        if (fuxi_ani_path_is_endpoint(path, "/absinthe-healthz")) {
+        if (fuxi_ani_path_is_endpoint(path, "/absinthe-healthz") ||
+            fuxi_ani_path_is_endpoint(path, "/healthz")) {
             std::vector<uint8_t> resp_body;
             int err = 0;
-            if (absinthe_forward_http("GET", "/healthz", NULL, 0u, 2500, 3, false, resp_body, &err)) {
+            bool ok = false;
+            int64_t now_ms = fuxi_monotonic_ms();
+            if (now_ms >= __atomic_load_n(&g_local_nac_dead_until_ms, __ATOMIC_RELAXED)) {
+                if (http_forward_to_host("127.0.0.1", 8099u, "GET", "/absinthe-healthz",
+                                         NULL, 0u, 500, 3, false, resp_body, &err)) {
+                    ok = true;
+                } else {
+                    __atomic_store_n(&g_local_nac_dead_until_ms, now_ms + 5000LL, __ATOMIC_RELAXED);
+                }
+            }
+            if (!ok) {
+                ok = absinthe_forward_http("GET", "/healthz", NULL, 0u, 2500, 3, false, resp_body, &err);
+            }
+            if (ok) {
                 send_http_json(cfd, 200, "OK", std::string((const char *)resp_body.data(), resp_body.size()));
             } else {
                 char ebuf[96];
-                snprintf(ebuf, sizeof(ebuf), "{\"error\":\"relay_unreachable\",\"errno\":%d}", err);
+                snprintf(ebuf, sizeof(ebuf), "{\"error\":\"nac_unavailable\",\"errno\":%d}", err);
                 send_http_json(cfd, 503, "Service Unavailable", ebuf);
             }
             close(cfd);
             return;
         }
-        if (fuxi_ani_path_is_endpoint(path, "/absinthe-sign")) {
+        if (fuxi_ani_path_is_endpoint(path, "/absinthe-sign") ||
+            fuxi_ani_path_is_endpoint(path, "/absinthe")) {
             if (strcmp(method, "POST") != 0) {
                 send_http_json(cfd, 405, "Method Not Allowed", "{\"error\":\"method_not_allowed\"}");
                 close(cfd);
                 return;
             }
+            struct timeval ltv = {35, 0};
+            (void)setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, &ltv, sizeof(ltv));
             std::vector<uint8_t> sig;
             int err = 0;
-            if (absinthe_forward_http("POST", "/absinthe-sign", req_body.data(), req_body.size(),
-                                      3000, 15, true, sig, &err)) {
-                os_log_error(g_log, "fuxi-anisetted: proxied /absinthe-sign %zu B -> sig=%zu B",
-                             req_body.size(), sig.size());
+            const char *src = "none";
+            int64_t now_ms = fuxi_monotonic_ms();
+            if (now_ms >= __atomic_load_n(&g_local_nac_dead_until_ms, __ATOMIC_RELAXED)) {
+                if (http_forward_to_host("127.0.0.1", 8099u, "POST", "/absinthe-sign",
+                                         req_body.data(), req_body.size(),
+                                         500, 30, false, sig, &err)) {
+                    src = "sapd";
+                } else {
+                    __atomic_store_n(&g_local_nac_dead_until_ms, now_ms + 5000LL, __ATOMIC_RELAXED);
+                }
+            }
+            if (sig.empty()) {
+                if (absinthe_forward_http("POST", "/absinthe-sign", req_body.data(), req_body.size(),
+                                          3000, 20, true, sig, &err)) {
+                    src = "relay";
+                }
+            }
+            if (!sig.empty()) {
+                os_log_error(g_log, "fuxi-anisetted: proxied /absinthe-sign %zu B -> sig=%zu B (src=%{public}s)",
+                             req_body.size(), sig.size(), src);
                 send_http_binary(cfd, 200, "OK", sig.data(), sig.size());
             } else {
-                os_log_error(g_log, "fuxi-anisetted: /absinthe-sign proxy failed (%zu B, errno=%d)",
+                os_log_error(g_log, "fuxi-anisetted: /absinthe-sign failed (%zu B, errno=%d)",
                              req_body.size(), err);
-                send_http_json(cfd, 503, "Service Unavailable", "{\"error\":\"absinthe_proxy_failed\"}");
+                send_http_json(cfd, 503, "Service Unavailable", "{\"error\":\"absinthe_sign_failed\"}");
             }
             close(cfd);
             return;

@@ -39,8 +39,8 @@ def main():
     parser.add_argument('target', choices=('ios27', 'ios', 'macos27'))
     parser.add_argument('--absinthe-relay', default='', help='Optional Mac/PC Absinthe relay host[:port] written to etc/absinthe-relay.txt')
     parser.add_argument('--anisetted-bin', type=Path, default=None, help='Prebuilt arm64e fuxi-anisetted executable (Redwood pure C++20 apple-auth)')
-    parser.add_argument('--sapd-bin', type=Path, default=None, help='Optional prebuilt arm64 fuxi-sapd executable (on-device FairPlay SAP Mescal signer)')
-    parser.add_argument('--fp-engines-dir', type=Path, default=None, help='Optional directory containing libCoreFP.so / libstoreapi.so for fuxi-sapd')
+    parser.add_argument('--sapd-bin', type=Path, default=None, help='Optional prebuilt arm64 fuxi-sapd executable (on-device Absinthe/NAC + FairPlay SAP signer)')
+    parser.add_argument('--fp-engines-dir', type=Path, default=None, help='Optional directory containing AOSKit_x86_64 and/or libCoreFP.so + libstoreapi.so for fuxi-sapd')
     args = parser.parse_args()
 
     out = args.output.resolve()
@@ -198,9 +198,9 @@ def main():
             'EnablePressuredExit': False,
             'ProcessType': 'Adaptive',
             'JetsamProperties': {
-                'ActiveSoftMemoryLimit': 96,
-                'InactiveHardMemoryLimit': 64,
-                'JetsamMemoryLimit': 96,
+                'ActiveSoftMemoryLimit': 224,
+                'InactiveHardMemoryLimit': 160,
+                'JetsamMemoryLimit': 224,
                 'JetsamPriority': 100,
             },
             'ThrottleInterval': 5,
