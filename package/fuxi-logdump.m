@@ -44,7 +44,7 @@ static const char *const kDefaultProcesses[] = {
     "Setup", "budd", "mobileactivationd", "purplebuddy",
     "akd", "Preferences", "accountsd", "appleaccountd", "familycircled", "Family", "cdpd", "cloudd",
     "amsaccountsd", "adid", "absd", "fuxi-anisetted", "fuxi-sapd", "installd", "fairplayd.H2",
-    "PosterBoard", "chronod", "duetexpertd",
+    "PosterBoard", "chronod", "duetexpertd", "siriactionsd",
     "WorldClockWidget", "CalculatorWidget", "LauncherControlExtension", "AccessibilityControlsExtension",
     "NativeAdrenoMetalPlugin.dylib",
 };
