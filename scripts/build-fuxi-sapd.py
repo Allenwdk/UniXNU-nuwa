@@ -285,6 +285,7 @@ def main():
             str(lib_path),
             '-framework', 'Foundation',
             '-lpthread',
+            '-lz',
             '-o', str(out),
         ], check=True)
     out.chmod(0o755)

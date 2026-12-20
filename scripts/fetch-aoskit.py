@@ -12,6 +12,7 @@ import hashlib
 import shutil
 import struct
 import urllib.request
+import zlib
 from pathlib import Path
 
 DEVICE = Path(__file__).resolve().parents[1]
@@ -137,11 +138,17 @@ def main() -> None:
 
     out_dir = args.output.expanduser().resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
-    dst = out_dir / 'AOSKit_x86_64'
-    if dst.resolve() != cached.resolve():
-        shutil.copy2(cached, dst)
+    # Stage zlib-compressed blob (.zlib) so build-boot-runtime.py's Mach-O scanner
+    # does not mistake this Unicorn guest x86-64 data blob for a native iOS executable.
+    raw_stale = out_dir / 'AOSKit_x86_64'
+    if raw_stale.exists():
+        raw_stale.unlink()
+    raw_bytes = cached.read_bytes()
+    z_bytes = zlib.compress(raw_bytes, level=9)
+    dst = out_dir / 'AOSKit_x86_64.zlib'
+    dst.write_bytes(z_bytes)
     dst.chmod(0o644)
-    print(f'Staged AOSKit_x86_64 -> {dst} ({dst.stat().st_size} bytes)')
+    print(f'Staged AOSKit_x86_64.zlib -> {dst} ({len(z_bytes)} bytes compressed from {len(raw_bytes)} bytes)')
 
 
 if __name__ == '__main__':

@@ -16,6 +16,7 @@
 #import <Foundation/Foundation.h>
 #include <CommonCrypto/CommonDigest.h>
 #include <os/log.h>
+#include <zlib.h>
 #include <unicorn/unicorn.h>
 #include <unicorn/x86.h>
 
@@ -1187,8 +1188,65 @@ struct NacService {
     uint64_t handshake_count = 0;
 
     bool aoskit_available() const {
+        std::string pz = lib_dir + "/AOSKit_x86_64.zlib";
+        if (access(pz.c_str(), R_OK) == 0) return true;
         std::string p = lib_dir + "/AOSKit_x86_64";
         return access(p.c_str(), R_OK) == 0;
+    }
+
+    static bool read_file_bytes(const std::string &path, size_t max_bytes, std::vector<uint8_t> &out) {
+        out.clear();
+        FILE *f = fopen(path.c_str(), "rb");
+        if (!f) return false;
+        fseek(f, 0, SEEK_END);
+        long fsz = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        if (fsz <= 0 || (size_t)fsz > max_bytes) {
+            fclose(f);
+            return false;
+        }
+        out.resize((size_t)fsz);
+        if (fread(out.data(), 1, out.size(), f) != out.size()) {
+            fclose(f);
+            out.clear();
+            return false;
+        }
+        fclose(f);
+        return true;
+    }
+
+    static bool inflate_zlib_bytes(const std::vector<uint8_t> &src, size_t max_out, std::vector<uint8_t> &out) {
+        out.clear();
+        if (src.empty()) return false;
+        z_stream zs;
+        memset(&zs, 0, sizeof(zs));
+        if (inflateInit(&zs) != Z_OK) return false;
+        zs.next_in = (Bytef *)src.data();
+        zs.avail_in = (uInt)src.size();
+
+        uint8_t chunk[65536];
+        out.reserve(3u * 1024u * 1024u);
+        int zrc = Z_OK;
+        while (zrc == Z_OK) {
+            zs.next_out = chunk;
+            zs.avail_out = (uInt)sizeof(chunk);
+            zrc = inflate(&zs, Z_NO_FLUSH);
+            size_t produced = sizeof(chunk) - (size_t)zs.avail_out;
+            if (produced > 0u) {
+                if (out.size() + produced > max_out) {
+                    inflateEnd(&zs);
+                    out.clear();
+                    return false;
+                }
+                out.insert(out.end(), chunk, chunk + produced);
+            }
+        }
+        inflateEnd(&zs);
+        if (zrc != Z_STREAM_END || out.empty()) {
+            out.clear();
+            return false;
+        }
+        return true;
     }
 
     static bool verify_sha256_hex(const uint8_t *data, size_t len, const char *expected_hex, char out_hex[65]) {
@@ -1205,27 +1263,22 @@ struct NacService {
 
     bool ensure_engine_locked() {
         if (engine != nullptr) return true;
-        std::string path = lib_dir + "/AOSKit_x86_64";
-        FILE *f = fopen(path.c_str(), "rb");
-        if (!f) {
-            os_log_error(g_log, "fuxi-sapd[nac]: failed to open %{public}s errno=%d", path.c_str(), errno);
-            return false;
+        std::vector<uint8_t> buf;
+        std::string zpath = lib_dir + "/AOSKit_x86_64.zlib";
+        std::vector<uint8_t> zraw;
+        if (read_file_bytes(zpath, 16u * 1024u * 1024u, zraw)) {
+            if (!inflate_zlib_bytes(zraw, 16u * 1024u * 1024u, buf)) {
+                os_log_error(g_log, "fuxi-sapd[nac]: failed to inflate %{public}s (%zu B)", zpath.c_str(), zraw.size());
+                return false;
+            }
+        } else {
+            std::string path = lib_dir + "/AOSKit_x86_64";
+            if (!read_file_bytes(path, 16u * 1024u * 1024u, buf)) {
+                os_log_error(g_log, "fuxi-sapd[nac]: failed to open AOSKit_x86_64(.zlib) in %{public}s errno=%d",
+                             lib_dir.c_str(), errno);
+                return false;
+            }
         }
-        fseek(f, 0, SEEK_END);
-        long fsz = ftell(f);
-        fseek(f, 0, SEEK_SET);
-        if (fsz <= 0 || fsz > 32L * 1024L * 1024L) {
-            fclose(f);
-            os_log_error(g_log, "fuxi-sapd[nac]: invalid AOSKit_x86_64 size=%ld", fsz);
-            return false;
-        }
-        std::vector<uint8_t> buf((size_t)fsz);
-        if (fread(buf.data(), 1, buf.size(), f) != buf.size()) {
-            fclose(f);
-            os_log_error(g_log, "fuxi-sapd[nac]: short read on AOSKit_x86_64");
-            return false;
-        }
-        fclose(f);
 
         char sha_hex[65] = {0};
         if (!verify_sha256_hex(buf.data(), buf.size(), FUXI_NAC_AOSKIT_SHA256, sha_hex)) {
