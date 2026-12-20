@@ -1233,7 +1233,7 @@ static void fuxi_ak_srl_sign_req_comp(id self, SEL _cmd, NSMutableURLRequest *re
         if (cb) cb(ok, err);
     };
     ((void (*)(id, SEL, NSMutableURLRequest *, void (^)(BOOL, NSError *)))gOrigAkSrlSignReqComp)(
-        self, _cmd, req, cb ? wrapped : nil);
+        self, _cmd, req, wrapped);
 }
 
 static void fuxi_rui_load_req(id self, SEL _cmd, NSURLRequest *req) {
