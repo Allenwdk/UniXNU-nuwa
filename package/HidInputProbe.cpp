@@ -284,10 +284,13 @@ void native_hid_input_probe(void) {
                         if (!touchStarted && touch) {touch->detach(resource); OSSafeReleaseNULL(touch);}
                     }
                     // Native Apple SPU-compatible IOKit HID sensor devices (Transport="ADSP", no USB emulation):
-                    // register IOHIDEventDriver personalities and attach accel (0), gyro (1), mag (2), prox (4), orient (6).
+                    // keep proximity (4) and orientation (6, with AppleSPULib 'ashd' UserClient) in-kernel;
+                    // accel (0xff00/3), gyro (0xff00/9), mag (0xff00/0x0a), ALS (0xff00/4), compass (0xff0c/8,4),
+                    // and 6-DoF fusion (0xff0c/5) are published as native virtual SPU HID services by fuxi-sensord
+                    // so CoreMotion/CLIoHidInterface SPU properties (BatchInterval, SensorPropertyReportingState, etc.) succeed.
                     if (char *xml = (char *)IOMallocData(8192)) {
                         OSString *err = nullptr;
-                        OSObject *o = sns_hid_personalities(0x57, xml, 8192) ? OSUnserializeXML(xml, &err) : nullptr;
+                        OSObject *o = sns_hid_personalities(0x50, xml, 8192) ? OSUnserializeXML(xml, &err) : nullptr;
                         OSArray *a = OSDynamicCast(OSArray, o);
                         const bool added = a && gIOCatalogue->addDrivers(a, true);
                         printf("[fuxi-hid] sensor personalities %u added %d %s\n",
@@ -298,7 +301,7 @@ void native_hid_input_probe(void) {
                     }
                     IOService *sensorNodes[5] = {};
                     unsigned sensorIndex = 0;
-                    static const int kSensorKinds[] = {0, 1, 2, 4, 6};
+                    static const int kSensorKinds[] = {4, 6};
                     unsigned sensorsUp = 0;
                     for (int kind : kSensorKinds) {
                         IOService *s = native_hid_sensor_allocate(kind);

@@ -677,7 +677,7 @@ fuxi_sensors_start(void)
         gRing = (struct fs_slot *)kalloc_data(sizeof(struct fs_slot) * kRingSlots, Z_WAITOK | Z_ZERO);
         gCore = (SnsCore *)kalloc_data(sizeof(SnsCore), Z_WAITOK | Z_ZERO);
         extern void *fuxi_compass_ring;
-        fuxi_compass_ring = kalloc_data(128 * 32, Z_WAITOK | Z_ZERO);   /* r404 */
+        fuxi_compass_ring = kalloc_data(256 * 32, Z_WAITOK | Z_ZERO);   /* r404: 256 slots for 100 Hz accel+gyro+compass */
         if (!gRing || !gCore) {
             printf("[sensors] alloc failed\n");
             return;

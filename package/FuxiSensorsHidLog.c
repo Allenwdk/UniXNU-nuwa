@@ -174,7 +174,14 @@ void fuxi_sensors_hid_orientation_test(int state)
     if (state >= 0 && state <= 6) {fuxi_sensors_hid_orientation(state); gOrientForced = 1;}
 }
 /* r404: for fuxi-sensord (FuxiSpuClient selector 7). */
-void fuxi_sensors_compass_demand(uint32_t interval_us) {if (gDemand) gDemand(FUXI_SENSOR_DEVMOTION, interval_us);}
+void fuxi_sensors_set_demand(unsigned kind, uint32_t interval_us)
+{
+    static unsigned logged;
+    if (kind >= FUXI_SENSOR_HID_KINDS) return;
+    if (logged++ < 64) printf("[sensors] sensord asks %s every %u us\n", kNames[kind], interval_us);
+    if (gDemand) gDemand(kind, interval_us);
+}
+void fuxi_sensors_compass_demand(uint32_t interval_us) {fuxi_sensors_set_demand(FUXI_SENSOR_DEVMOTION, interval_us);}
 void fuxi_sensors_light(uint32_t out[2])
 {
     out[0] = (uint32_t)(gLast[FUXI_SENSOR_LIGHT][0] > 0 ? gLast[FUXI_SENSOR_LIGHT][0] : 0);

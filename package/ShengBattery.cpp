@@ -90,6 +90,7 @@ class ShengBattery : public IOPMPowerSource {
     ShengChargeAuth auth;
     bool chargeAuthEnabled = true;
     bool cableKnown = false, usbDisconnected = false, sawUsbOffline = false;
+    bool reauthTriedThisAttach = false, usbDebugMode = false;
     uint32_t cableGeneration = 0;
     uint64_t lastReauthMs = 0;
     IOTimerEventSource *authTimer = nullptr;
@@ -108,6 +109,7 @@ class ShengBattery : public IOPMPowerSource {
         const uint64_t now = chargeNowMs();
         if (!cableKnown || generation != cableGeneration) {
             cableKnown = true; cableGeneration = generation; usbDisconnected = false;
+            reauthTriedThisAttach = false;
             sheng_charge_auth_reconnect(&auth, now);
             authTimer->cancelTimeout();
             sheng_battmgr_refresh(&bm, 1);
@@ -124,7 +126,7 @@ class ShengBattery : public IOPMPowerSource {
 
     bool ucsiExplicitlyDisconnected() {
         uint32_t generation = 0, status = 0;
-        if (!qcom_ucsi_connection || !qcom_ucsi_connection(&generation, &status)) return true;
+        if (!qcom_ucsi_connection || !qcom_ucsi_connection(&generation, &status)) return false;
         return ((status >> 19) & 1u) == 0;
     }
 
@@ -171,8 +173,13 @@ class ShengBattery : public IOPMPowerSource {
         uint32_t n = sheng_battmgr_next(&bm, out);
         if (!n) {
             if (auth.state == ChargeHostRole) {
-                auth.host_ready = qcom_ucsi_data_host ? qcom_ucsi_data_host() : -95;
-                if (!auth.host_ready && qcom_ucsi_request_data_host) ucsiSend(qcom_ucsi_request_data_host(ucsiOut));
+                if (usbDebugMode) {
+                    /* qcom-usb-debug owns DWC3 in bare-metal mode: never send SET_UOR data-role swap. */
+                    auth.host_ready = -95;
+                } else {
+                    auth.host_ready = qcom_ucsi_data_host ? qcom_ucsi_data_host() : -95;
+                    if (!auth.host_ready && qcom_ucsi_request_data_host) ucsiSend(qcom_ucsi_request_data_host(ucsiOut));
+                }
             }
             n = sheng_charge_auth_next(&auth, chargeNowMs(), out);
         }
@@ -325,11 +332,22 @@ class ShengBattery : public IOPMPowerSource {
             const int pdVer = ((bm.valid >> BmPdVerified) & 1u) ? bm.value[BmPdVerified] : -1;
             const int realType = ((bm.valid >> BmRealType) & 1u) ? bm.value[BmRealType] : 0;
             const int adapType = ((bm.valid >> BmUsbAdapter) & 1u) ? bm.value[BmUsbAdapter] : 0;
+            const int capCenti = ((bm.valid >> BmCapacity) & 1u) ? bm.value[BmCapacity] : -1;
+            const int batStatus = ((bm.valid >> BmStatus) & 1u) ? bm.value[BmStatus] : 0;
             const bool isPd = (realType >= 6 && realType <= 8) || (adapType >= 6 && adapType <= 8);
-            /* If a previously verified MiPPS charger replugged or reset (PdVerified dropped to 0 while online on PD/PPS),
-             * re-run MiPPS auth cleanly (rate-limited to once per 10s). */
-            if (usbOn > 0 && isPd && pdVer == 0 && auth.state == ChargeDone && auth.adapter_verified &&
+            const bool highSoc = (capCenti >= 9000) || (batStatus == 4);
+            const bool vbusCollapsed = ((bm.valid >> BmUsbVoltage) & 1u) && bm.value[BmUsbVoltage] < 500000;
+            if (usbOn == 0 && !usbDisconnected && vbusCollapsed) {
+                usbDisconnected = true;
+                reauthTriedThisAttach = false;
+                sheng_charge_auth_observe(&auth, 0, 0, now);
+                authTimer->cancelTimeout();
+            } else if (usbOn > 0 && isPd && pdVer == 0 && auth.state == ChargeDone && auth.adapter_verified &&
+                !reauthTriedThisAttach && !highSoc &&
                 (lastReauthMs == 0 || now - lastReauthMs >= 10000)) {
+                /* Allow at most one MiPPS re-auth recovery per physical attach below 90% SoC so CV taper
+                 * or ADSP PPS fallback never enters an infinite 10 s VBUS renegotiation loop. */
+                reauthTriedThisAttach = true;
                 lastReauthMs = now;
                 sheng_charge_auth_reconnect(&auth, now);
                 authTimer->cancelTimeout();
@@ -356,7 +374,7 @@ class ShengBattery : public IOPMPowerSource {
                 self->authTimer->cancelTimeout();
                 sheng_battmgr_init(&self->bm);
                 sheng_charge_auth_init(&self->auth, self->chargeAuthEnabled ? &kChargeCrypto : nullptr);
-                self->cableKnown = self->usbDisconnected = false;
+                self->cableKnown = self->usbDisconnected = self->reauthTriedThisAttach = false;
                 self->bm.sdp_limit_ua = self->sdpLimit;
                 self->wasUp = false;
             }
@@ -378,7 +396,7 @@ class ShengBattery : public IOPMPowerSource {
                 self->request->cancelTimeout(); self->authTimer->cancelTimeout();
                 sheng_battmgr_init(&self->bm); self->bm.sdp_limit_ua = self->sdpLimit;
                 sheng_charge_auth_init(&self->auth, self->chargeAuthEnabled ? &kChargeCrypto : nullptr);
-                self->cableKnown = self->usbDisconnected = false;
+                self->cableKnown = self->usbDisconnected = self->reauthTriedThisAttach = false;
             }
         }
         const int attached = __atomic_load_n(&gKeyboardAttached, __ATOMIC_ACQUIRE);
@@ -421,10 +439,15 @@ class ShengBattery : public IOPMPowerSource {
                     self->sawUsbOffline = false;
                     if (wasOff) self->observeCable();
                 } else {
-                    /* Tear down auth on real unplug (UCSI disconnect, VBUS collapsed < 0.5V, or two consecutive offline reads). */
-                    const bool vbusCollapsed = ((self->bm.valid >> BmUsbVoltage) & 1u) && self->bm.value[BmUsbVoltage] < 500000;
-                    if (self->ucsiExplicitlyDisconnected() || vbusCollapsed || self->sawUsbOffline) {
+                    /* Tear down auth on real unplug: explicit UCSI detach, VBUS collapsed (< 0.5V),
+                     * or two consecutive offline reads while VBUS is not holding high (>= 3.5V). */
+                    const bool vbusValid = ((self->bm.valid >> BmUsbVoltage) & 1u) != 0;
+                    const int32_t vbusUv = vbusValid ? self->bm.value[BmUsbVoltage] : 0;
+                    const bool vbusCollapsed = vbusValid && vbusUv < 500000;
+                    const bool vbusHigh = vbusValid && vbusUv >= 3500000;
+                    if (self->ucsiExplicitlyDisconnected() || vbusCollapsed || (self->sawUsbOffline && !vbusHigh)) {
                         self->usbDisconnected = true;
+                        self->reauthTriedThisAttach = false;
                         sheng_charge_auth_observe(&self->auth, 0, 0, chargeNowMs());
                         self->authTimer->cancelTimeout();
                     }
@@ -469,6 +492,9 @@ public:
         sdpLimit = bm.sdp_limit_ua;
         uint32_t delay = 0;
         if (PE_parse_boot_argn("ucsi-delay", &delay, sizeof delay)) ucsiDelayMs = delay > 600 ? 600000u : delay * 1000u;
+        unsigned usbDebug = 0;
+        PE_parse_boot_argn("qcom-usb-debug", &usbDebug, sizeof usbDebug);
+        usbDebugMode = usbDebug != 0;
         loop = IOWorkLoop::workLoop();
         ringLock = IOSimpleLockAlloc();
         inbox = IOInterruptEventSource::interruptEventSource(this, &ShengBattery::inboxAction);

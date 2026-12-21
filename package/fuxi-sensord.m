@@ -1,18 +1,23 @@
 // SPDX-License-Identifier: MIT
-// fuxi r404: the ambient light sensor and the compass (device motion) as virtual HID services, from user space.
+// fuxi r404+: native virtual SPU HID sensor services (IOHIDVirtualServiceClientCreateWithCallbacks) from user space.
 //
-// IOHIDEventDriver cannot parse ambient light, and the compass fusion (SensorsCompass.c, 21 KB) does not fit in the kernel image, so the
-// kernel only streams (FuxiSpuClient selector 7) and this daemon publishes what iOS looks for:
+// Kernel ADSP/SSC streams raw samples through FuxiSpuClient selector 7 (fuxi_compass_ring) while keeping orientation
+// (0x0020/0x8a + AppleSPULib 'ashd'), proximity (0xff00/8), and Raise-to-Wake in-kernel. This daemon publishes:
 //   0xff00/4        ambient light events, for CoreBrightness in backboardd (auto-brightness)
-//   0xff0c/8 and /4 CMDeviceMotionReport::Compass, for locationd's CLCompass7 (heading)
-// iOS 27's report is 108 bytes; its first 88 bytes are the layout of iOS 16 that SensorsCompass.c builds, the rest stays zero.
+//   0xff00/3        built-in accelerometer (-g), for CoreMotion / CLIoHidInterface / Measure / locationd
+//   0xff00/9        built-in gyroscope (rad/s), for CoreMotion / CLIoHidInterface / Measure / locationd
+//   0xff00/0x0a     built-in magnetometer (uT), for locationd (CLMagnetometer)
+//   0xff0c/8 and /4 CMDeviceMotionReport::Compass (108 B), for locationd's CLCompass7 (heading)
+//   0xff0c/5        CLSensorFusionServiceSPU 6-DoF DeviceMotion (52 B type-3), for Measure Level / CoreMotion
 #import <Foundation/Foundation.h>
 #import <IOKit/IOKitLib.h>
 #include <objc/message.h>
 #include <os/log.h>
 #include <dlfcn.h>
 #include <mach/mach_time.h>
+#include <math.h>
 #include <stdio.h>
+#include <string.h>
 #include <time.h>
 #include <unistd.h>
 #include "SensorsCompass.h"
@@ -34,24 +39,55 @@ static void (*clientReset)(Ref, void (*)(void *, void *, Ref), void *, void *);
 static Ref (*serviceCreate)(Ref, CFDictionaryRef, const Callbacks *, void *, void *);
 static bool (*dispatchEvent)(Ref, Ref);
 static Ref (*lightEvent)(CFAllocatorRef, uint64_t ts, uint32_t level, uint32_t options);
+static Ref (*accelEvent)(CFAllocatorRef, uint64_t ts, double x, double y, double z, uint32_t options);
+static Ref (*gyroEvent)(CFAllocatorRef, uint64_t ts, double x, double y, double z, uint32_t options);
+static Ref (*compassEvent)(CFAllocatorRef, uint64_t ts, double x, double y, double z, uint32_t options);
 static Ref (*vendorEvent)(CFAllocatorRef, uint64_t ts, uint32_t page, uint32_t usage, uint32_t version, const uint8_t *, CFIndex, uint32_t options);
+static void (*eventSetInt)(Ref, uint32_t field, CFIndex value);
 
 typedef struct {uint64_t ts; int32_t v[4]; int32_t acc; uint32_t type;} Sample;
 typedef struct {uint32_t cursor, count, light, lightCount; Sample s[64];} Poll;
-enum {kLight, kMotion, kMotion9, kServices, kReportBytes = 108};
-static const uint16_t kPage[kServices] = {0xff00, 0xff0c, 0xff0c}, kUsage[kServices] = {4, 8, 4};
-static const char *const kName[kServices] = {"light", "motion", "motion9"};
+typedef struct __attribute__((packed)) {
+    uint8_t  type;          /* 3: 6-DoF SPU DeviceMotion (52 B) */
+    uint16_t status;        /* 0x0100: initialized */
+    uint8_t  pad0;
+    uint64_t client_id;     /* monotonic sample sequence */
+    float    qx, qy, qz, qw;/* unit quaternion, scalar w LAST */
+    float    rx, ry, rz;    /* rotationRate (rad/s) */
+    float    ax, ay, az;    /* userAcceleration (g) */
+} FuxiSpuFusionV3;
+_Static_assert(sizeof(FuxiSpuFusionV3) == 52u, "SPU 6-DoF fusion type-3 report must be 52 B");
+
+typedef struct {
+    float qx, qy, qz, qw;
+    float last_ax, last_ay, last_az;
+    uint64_t last_gyro_ts;
+    uint64_t seq;
+    bool initialized;
+    bool has_accel;
+} FuxiFusion6;
+
+enum {kLight, kAccel, kGyro, kMag, kMotion, kMotion9, kFusion, kServices, kReportBytes = 108};
+static const uint16_t kPage[kServices]  = {0xff00, 0xff00, 0xff00, 0xff00, 0xff0c, 0xff0c, 0xff0c};
+static const uint16_t kUsage[kServices] = {     4,      3,      9,   0x0a,      8,      4,      5};
+static const char *const kName[kServices] = {"light", "accel", "gyro", "mag", "motion", "motion9", "fusion"};
 
 static dispatch_queue_t gQueue;
 static dispatch_source_t gTimer;
 static io_connect_t gConnect;
 static Ref gClient, gService[kServices];
 static NSMutableDictionary *gProps[kServices];
-static uint32_t gInterval[kServices], gDemand, gCursor, gLight, gLightSeen, gReports;
-static uint64_t gLightAt, gPeriodMs, gSavedAt;
+static uint32_t gInterval[kServices];
+static bool gReporting[kServices], gPower[kServices];
+static uint32_t gDemand, gAccelDemand, gGyroDemand, gMagDemand, gFusionDemand;
+static uint32_t gCursor, gLight, gLightSeen, gReports, gAccelSent, gGyroSent, gMagSent, gFusionSent;
+static uint64_t gLightAt, gPeriodMs, gSavedAt, gLastTs[kServices];
+static double gLastAccel[3], gLastGyro[3], gLastMag[3];
+static bool gHaveAccel, gHaveGyro, gHaveMag, gHaveReport, gHaveFusion;
 static SnsCompass gCompass;
 static uint8_t gReport[kReportBytes];
-static bool gHaveReport;
+static FuxiFusion6 gFusion6;
+static FuxiSpuFusionV3 gLastFusion;
 static int32_t gSavedBias[3];
 static const char kBiasPath[] = "/private/var/db/fuxi-mag-bias.bin";
 static os_log_t gSensordLog;
@@ -62,6 +98,102 @@ static os_log_t gSensordLog;
     if (gSensordLog) os_log_error(gSensordLog, "%{public}s", _sdbuf); \
 } while (0)
 
+static uint64_t monoTs(int k)
+{
+    uint64_t ts = mach_absolute_time();
+    if (gLastTs[k] && ts <= gLastTs[k]) ts = gLastTs[k] + 1;
+    gLastTs[k] = ts;
+    return ts;
+}
+static uint32_t normalizeIntervalUs(int64_t v)
+{
+    if (v <= 0 || v >= 60000000LL) return 0;   /* catches INT32_MAX / UINT32_MAX disable sentinels */
+    return v > 10000000LL ? 10000000u : (uint32_t)v;
+}
+static uint32_t minNonZero(uint32_t a, uint32_t b)
+{
+    if (!a) return b;
+    if (!b) return a;
+    return a < b ? a : b;
+}
+static void fusion6Reset(FuxiFusion6 *st)
+{
+    memset(st, 0, sizeof *st);
+    st->qw = 1.0f;
+    st->last_az = -1.0f;
+}
+static void fusion6Gravity(float qx, float qy, float qz, float qw, float *gx, float *gy, float *gz)
+{
+    *gx = 2.0f * (qy * qw - qx * qz);
+    *gy = -2.0f * (qx * qw + qy * qz);
+    *gz = 2.0f * (qx * qx + qy * qy) - 1.0f;
+}
+static void fusion6FeedAccel(FuxiFusion6 *st, float ax, float ay, float az)
+{
+    float n2 = ax * ax + ay * ay + az * az;
+    if (!(n2 == n2) || n2 < 0.09f || n2 > 9.0f) return;
+    st->last_ax = ax; st->last_ay = ay; st->last_az = az;
+    st->has_accel = true;
+    if (!st->initialized) {
+        float inv = 1.0f / sqrtf(n2);
+        float ux = ax * inv, uy = ay * inv, uz = az * inv;
+        float w = 1.0f - uz;
+        if (w < 1e-4f) {
+            st->qx = 1.0f; st->qy = 0.0f; st->qz = 0.0f; st->qw = 0.0f;
+        } else {
+            float qx = -uy, qy = ux, qn = sqrtf(qx * qx + qy * qy + w * w);
+            st->qx = qx / qn; st->qy = qy / qn; st->qz = 0.0f; st->qw = w / qn;
+        }
+        st->initialized = true;
+    }
+}
+static void fusion6StepGyro(FuxiFusion6 *st, float rx, float ry, float rz, uint64_t sampleTs, FuxiSpuFusionV3 *out)
+{
+    float dt_s = 0.01f;
+    if (st->last_gyro_ts && sampleTs > st->last_gyro_ts) {
+        uint64_t dt_ticks = sampleTs - st->last_gyro_ts;
+        if (dt_ticks > 0 && dt_ticks < 19200000ULL) dt_s = (float)dt_ticks / 19200000.0f;
+    }
+    st->last_gyro_ts = sampleTs;
+    if (!(dt_s == dt_s) || dt_s < 0.0005f) dt_s = 0.0005f;
+    else if (dt_s > 0.05f) dt_s = 0.05f;
+    float wx = rx, wy = ry, wz = rz;
+    float gx, gy, gz;
+    if (st->has_accel) {
+        float a2 = st->last_ax * st->last_ax + st->last_ay * st->last_ay + st->last_az * st->last_az;
+        if (a2 >= 0.36f && a2 <= 1.96f) {
+            float inv = 1.0f / sqrtf(a2);
+            float mx = st->last_ax * inv, my = st->last_ay * inv, mz = st->last_az * inv;
+            fusion6Gravity(st->qx, st->qy, st->qz, st->qw, &gx, &gy, &gz);
+            wx += 1.5f * (my * gz - mz * gy);
+            wy += 1.5f * (mz * gx - mx * gz);
+            wz += 1.5f * (mx * gy - my * gx);
+        }
+    }
+    float qx = st->qx + 0.5f * dt_s * ( st->qw * wx + st->qy * wz - st->qz * wy);
+    float qy = st->qy + 0.5f * dt_s * ( st->qw * wy + st->qz * wx - st->qx * wz);
+    float qz = st->qz + 0.5f * dt_s * ( st->qw * wz + st->qx * wy - st->qy * wx);
+    float qw = st->qw + 0.5f * dt_s * (-st->qx * wx - st->qy * wy - st->qz * wz);
+    float qn = sqrtf(qx * qx + qy * qy + qz * qz + qw * qw);
+    if (!(qn == qn) || qn < 1e-6f) {
+        st->qx = 0.0f; st->qy = 0.0f; st->qz = 0.0f; st->qw = 1.0f;
+    } else {
+        st->qx = qx / qn; st->qy = qy / qn; st->qz = qz / qn; st->qw = qw / qn;
+    }
+    fusion6Gravity(st->qx, st->qy, st->qz, st->qw, &gx, &gy, &gz);
+    memset(out, 0, sizeof *out);
+    out->type = 3u;
+    out->status = 0x0100u;
+    out->client_id = ++st->seq;
+    out->qx = st->qx; out->qy = st->qy; out->qz = st->qz; out->qw = st->qw;
+    out->rx = rx; out->ry = ry; out->rz = rz;
+    if (st->has_accel) {
+        out->ax = st->last_ax - gx;
+        out->ay = st->last_ay - gy;
+        out->az = st->last_az - gz;
+    }
+}
+
 static void setPeriod(uint64_t ms)
 {
     if (ms == gPeriodMs) return;
@@ -70,22 +202,41 @@ static void setPeriod(uint64_t ms)
 }
 static Ref makeEvent(int k)
 {
-    if (k == kLight) return lightEvent(NULL, mach_absolute_time(), gLight, 0);
-    return gHaveReport ? vendorEvent(NULL, mach_absolute_time(), kPage[k], kUsage[k], 0, gReport, sizeof gReport, 0) : NULL;
+    uint64_t ts = monoTs(k);
+    if (k == kLight) return lightEvent(NULL, ts, gLight, 0);
+    if (k == kAccel) return (gHaveAccel && accelEvent) ? accelEvent(NULL, ts, gLastAccel[0], gLastAccel[1], gLastAccel[2], 0) : NULL;
+    if (k == kGyro)  return (gHaveGyro  && gyroEvent)  ? gyroEvent(NULL, ts, gLastGyro[0], gLastGyro[1], gLastGyro[2], 0) : NULL;
+    if (k == kMag)   return (gHaveMag   && compassEvent) ? compassEvent(NULL, ts, gLastMag[0], gLastMag[1], gLastMag[2], 0) : NULL;
+    if (k == kFusion) return gHaveFusion ? vendorEvent(NULL, ts, kPage[k], kUsage[k], 0, (const uint8_t *)&gLastFusion, sizeof gLastFusion, 0) : NULL;
+    return gHaveReport ? vendorEvent(NULL, ts, kPage[k], kUsage[k], 0, gReport, sizeof gReport, 0) : NULL;
+}
+static void dispatchOne(int k, Ref e)
+{
+    if (!e) return;
+    if (gService[k]) {
+        if (eventSetInt) eventSetInt(e, 4u /* kIOHIDEventFieldIsBuiltIn */, 1);
+        dispatchEvent(gService[k], e);
+    }
+    CFRelease(e);
 }
 static void send(int k)
 {
-    Ref e = gService[k] ? makeEvent(k) : NULL;
-    if (!e) return;
-    dispatchEvent(gService[k], e);
-    CFRelease(e);
+    if (!gService[k]) return;
+    dispatchOne(k, makeEvent(k));
+}
+static uint32_t activeInterval(int k)
+{
+    return (gReporting[k] && gPower[k]) ? gInterval[k] : 0;
 }
 static void updateDemand(void)
 {
-    uint32_t want = 0;
-    for (int k = kMotion; k < kServices; ++k)
-        if (gInterval[k] && (!want || gInterval[k] < want)) want = gInterval[k];
-    if (!gDemand && want) {
+    const uint32_t wantCompass = minNonZero(activeInterval(kMotion), activeInterval(kMotion9));
+    const uint32_t wantFusion = activeInterval(kFusion);
+    const uint32_t wantAccel = minNonZero(activeInterval(kAccel), wantFusion);
+    const uint32_t wantGyro = minNonZero(activeInterval(kGyro), wantFusion);
+    const uint32_t wantMag = activeInterval(kMag);
+
+    if (!gDemand && wantCompass) {
         FILE *f = fopen(kBiasPath, "rb");
         uint8_t b[SNS_COMPASS_PERSIST_BYTES];
         sns_compass_init(&gCompass);
@@ -94,25 +245,63 @@ static void updateDemand(void)
         if (ok) sns_compass_load_persisted_mag_bias(&gCompass, gSavedBias);
         if (f) fclose(f);
         gHaveReport = false;
-        sdlog("[fuxi-sensord] compass on, %u us, saved bias %d", want, ok);
-    } else if (gDemand && !want) sdlog("[fuxi-sensord] compass off after %u reports", gReports);
-    gDemand = want;
-    setPeriod(want ? 20 : 250);
+        sdlog("[fuxi-sensord] compass on, %u us, saved bias %d", wantCompass, ok);
+    } else if (gDemand && !wantCompass) {
+        sdlog("[fuxi-sensord] compass off after %u reports", gReports);
+    }
+    if (wantFusion != gFusionDemand) {
+        if (!wantFusion) {
+            fusion6Reset(&gFusion6);
+            gHaveFusion = false;
+            sdlog("[fuxi-sensord] fusion6 off after %u reports", gFusionSent);
+        } else {
+            if (!gFusionDemand) fusion6Reset(&gFusion6);
+            sdlog("[fuxi-sensord] fusion6 on, %u us", wantFusion);
+        }
+    }
+    if (wantAccel != gAccelDemand || wantGyro != gGyroDemand || wantMag != gMagDemand) {
+        sdlog("[fuxi-sensord] imu demand accel=%u gyro=%u mag=%u fusion=%u us", wantAccel, wantGyro, wantMag, wantFusion);
+    }
+    gDemand = wantCompass;
+    gFusionDemand = wantFusion;
+    gAccelDemand = wantAccel;
+    gGyroDemand = wantGyro;
+    gMagDemand = wantMag;
+    setPeriod((gDemand || gAccelDemand || gGyroDemand || gMagDemand) ? 10 : 250);
 }
 static void onNotify(void *t, void *c, Ref s, uint32_t type, CFDictionaryRef p) {(void)t; (void)c; (void)s; (void)type; (void)p;}
 static bool onSet(void *t, void *c, Ref s, CFStringRef key, CFTypeRef value)
 {
     (void)c; (void)s;
     const int k = (int)(intptr_t)t;
+    NSString *nsKey = (__bridge NSString *)key;
     static unsigned logged;
-    if (logged++ < 40) sdlog("[fuxi-sensord] %s set %s = %.60s", kName[k], ((__bridge NSString *)key).UTF8String, [(__bridge id)value description].UTF8String);
-    if (value) gProps[k][(__bridge NSString *)key] = (__bridge id)value;
-    if (CFEqual(key, CFSTR("ReportInterval")) && [(__bridge id)value isKindOfClass:NSNumber.class]) {
-        gInterval[k] = [(__bridge NSNumber *)value unsignedIntValue];
+    if (logged++ < 60) {
+        sdlog("[fuxi-sensord] %s set %s = %.60s", kName[k], nsKey.UTF8String,
+              value ? [(__bridge id)value description].UTF8String : "(null)");
+    }
+    if (value) gProps[k][nsKey] = (__bridge id)value;
+    else [gProps[k] removeObjectForKey:nsKey];
+
+    const bool isInterval = CFEqual(key, CFSTR("ReportInterval")) ||
+                            CFEqual(key, CFSTR("ReportIntervalUS")) ||
+                            CFEqual(key, CFSTR("SensorPropertyReportInterval"));
+    if (isInterval) {
+        uint32_t us = 0;
+        if (value && [(__bridge id)value isKindOfClass:NSNumber.class]) {
+            us = normalizeIntervalUs([(__bridge NSNumber *)value longLongValue]);
+        }
+        gInterval[k] = us;
         if (k == kLight) {if (gLightSeen) send(kLight);} else updateDemand();
-    } else if (CFEqual(key, CFSTR("BatchInterval")) && [(__bridge id)value isKindOfClass:NSNumber.class]) {
-        uint32_t b = [(__bridge NSNumber *)value unsignedIntValue];
-        if (k >= kMotion && b && !gInterval[k]) {gInterval[k] = b; updateDemand();}
+    } else if (CFEqual(key, CFSTR("BatchInterval")) && value && [(__bridge id)value isKindOfClass:NSNumber.class]) {
+        uint32_t b = normalizeIntervalUs([(__bridge NSNumber *)value longLongValue]);
+        if ((k == kMotion || k == kMotion9) && b && !gInterval[k]) {gInterval[k] = b; updateDemand();}
+    } else if (CFEqual(key, CFSTR("SensorPropertyReportingState")) && value && [(__bridge id)value isKindOfClass:NSNumber.class]) {
+        gReporting[k] = [(__bridge NSNumber *)value longLongValue] != 0;
+        if (k != kLight) updateDemand();
+    } else if (CFEqual(key, CFSTR("SensorPropertyPowerState")) && value && [(__bridge id)value isKindOfClass:NSNumber.class]) {
+        gPower[k] = [(__bridge NSNumber *)value longLongValue] != 0;
+        if (k != kLight) updateDemand();
     }
     return true;
 }
@@ -131,7 +320,12 @@ static Ref onEvent(void *t, void *c, Ref s, uint32_t type, Ref m, uint32_t o)
 {
     (void)c; (void)s; (void)m; (void)o;
     const int k = (int)(intptr_t)t;
-    return type == (k == kLight ? 12u : 1u) ? makeEvent(k) : NULL;
+    uint32_t want = 1u;
+    if (k == kLight) want = 12u;
+    else if (k == kAccel) want = 13u;
+    else if (k == kGyro) want = 20u;
+    else if (k == kMag) want = 21u;
+    return type == want ? makeEvent(k) : NULL;
 }
 static int onOutput(void *t, void *c, Ref s, Ref e) {(void)t; (void)c; (void)s; (void)e; return kIOReturnUnsupported;}
 static Ref onMatching(void *t, void *c, Ref s, CFDictionaryRef m) {(void)c; (void)s; (void)m; return makeEvent((int)(intptr_t)t);}
@@ -148,7 +342,7 @@ static bool openKernel(void)
     const kern_return_t r = IOServiceOpen(s, mach_task_self(), 0x61736864 /* 'ashd' */, &gConnect);
     IOObjectRelease(s);
     static unsigned logged;
-    if (logged++ < 5) printf("[fuxi-sensord] kernel link %#x\n", r);
+    if (logged++ < 5) sdlog("[fuxi-sensord] kernel link %#x", r);
     return r == 0;
 }
 static void saveBias(void)
@@ -167,39 +361,98 @@ static void saveBias(void)
 static void poll(void)
 {
     static Poll p;
-    const uint32_t in[2] = {gDemand, gCursor};
-    size_t n = sizeof p;
     if (!gConnect && !openKernel()) return;
-    const kern_return_t r = IOConnectCallStructMethod(gConnect, 7, in, sizeof in, &p, &n);
-    static unsigned failed;
-    if (r || n < 16) {if (failed++ < 5) printf("[fuxi-sensord] poll %#x\n", r); return;}
-    gCursor = p.cursor;
-    const uint64_t t = clock_gettime_nsec_np(CLOCK_MONOTONIC) / NSEC_PER_MSEC;
-    if (p.lightCount && (p.lightCount != gLightSeen || t - gLightAt >= 1000)) {   // the sensor reports changes; CoreBrightness's filter wants a rate
-        static unsigned logged;
-        if (p.light != gLight && logged++ < 20) printf("[fuxi-sensord] light %u\n", p.light);
-        gLight = p.light; gLightSeen = p.lightCount; gLightAt = t;
-        send(kLight);
-    }
-    bool fresh = false;
-    for (uint32_t i = 0; gDemand && i < p.count && 16 + (i + 1) * sizeof(Sample) <= n; ++i) {
-        const Sample *s = &p.s[i];
-        int32_t heading = 0;
-        switch (s->type) {
-        case 1:
-            sns_compass_set_accel(&gCompass, s->v);
-            if (!sns_compass_build_report(&gCompass, gReport, &heading)) fresh = true;
-            break;
-        case 2: sns_compass_set_gyro_ts(&gCompass, s->v, s->ts); break;
-        case 3: sns_compass_set_mag(&gCompass, s->v, s->acc); break;
-        case 4: sns_compass_set_mag_cal(&gCompass, s->v, s->acc); break;
-        case 5: sns_compass_set_rotv(&gCompass, (const uint32_t *)s->v, s->acc); break;
-        default: break;
+    const bool anyStream = gDemand || gAccelDemand || gGyroDemand || gMagDemand;
+    const uint32_t wantAccelDirect = activeInterval(kAccel);
+    const uint32_t wantGyroDirect = activeInterval(kGyro);
+    const uint32_t wantMagDirect = activeInterval(kMag);
+    bool compassFresh = false;
+
+    for (int pass = 0; pass < 4; ++pass) {
+        const uint32_t in[5] = {gDemand, gCursor, gAccelDemand, gGyroDemand, gMagDemand};
+        size_t n = sizeof p;
+        const kern_return_t r = IOConnectCallStructMethod(gConnect, 7, in, sizeof in, &p, &n);
+        static unsigned failed;
+        if (r || n < 16) {if (failed++ < 5) sdlog("[fuxi-sensord] poll %#x", r); return;}
+        gCursor = p.cursor;
+        if (pass == 0) {
+            const uint64_t t = clock_gettime_nsec_np(CLOCK_MONOTONIC) / NSEC_PER_MSEC;
+            if (p.lightCount && (p.lightCount != gLightSeen || t - gLightAt >= 1000)) {   // the sensor reports changes; CoreBrightness's filter wants a rate
+                static unsigned logged;
+                if (p.light != gLight && logged++ < 20) printf("[fuxi-sensord] light %u\n", p.light);
+                gLight = p.light; gLightSeen = p.lightCount; gLightAt = t;
+                send(kLight);
+            }
         }
+        if (!anyStream) break;
+        for (uint32_t i = 0; i < p.count && 16 + (i + 1) * sizeof(Sample) <= n; ++i) {
+            const Sample *s = &p.s[i];
+            int32_t heading = 0;
+            switch (s->type) {
+            case 1: {
+                double ax = (double)s->v[0] / 65536.0;
+                double ay = (double)s->v[1] / 65536.0;
+                double az = (double)s->v[2] / 65536.0;
+                gLastAccel[0] = ax; gLastAccel[1] = ay; gLastAccel[2] = az;
+                gHaveAccel = true;
+                if (gFusionDemand) fusion6FeedAccel(&gFusion6, (float)ax, (float)ay, (float)az);
+                if (wantAccelDirect && gService[kAccel] && accelEvent) {
+                    dispatchOne(kAccel, accelEvent(NULL, monoTs(kAccel), ax, ay, az, 0));
+                    if (++gAccelSent == 1) sdlog("[fuxi-sensord] first accel dispatched (%.3f %.3f %.3f)", ax, ay, az);
+                }
+                if (gDemand) {
+                    sns_compass_set_accel(&gCompass, s->v);
+                    if (!sns_compass_build_report(&gCompass, gReport, &heading)) compassFresh = true;
+                }
+                break;
+            }
+            case 2: {
+                double rx = (double)s->v[0] / 65536.0;
+                double ry = (double)s->v[1] / 65536.0;
+                double rz = (double)s->v[2] / 65536.0;
+                gLastGyro[0] = rx; gLastGyro[1] = ry; gLastGyro[2] = rz;
+                gHaveGyro = true;
+                if (wantGyroDirect && gService[kGyro] && gyroEvent) {
+                    dispatchOne(kGyro, gyroEvent(NULL, monoTs(kGyro), rx, ry, rz, 0));
+                    if (++gGyroSent == 1) sdlog("[fuxi-sensord] first gyro dispatched (%.3f %.3f %.3f)", rx, ry, rz);
+                }
+                if (gFusionDemand && gService[kFusion] && vendorEvent) {
+                    fusion6StepGyro(&gFusion6, (float)rx, (float)ry, (float)rz, s->ts, &gLastFusion);
+                    gHaveFusion = true;
+                    dispatchOne(kFusion, vendorEvent(NULL, monoTs(kFusion), kPage[kFusion], kUsage[kFusion], 0,
+                                                     (const uint8_t *)&gLastFusion, sizeof gLastFusion, 0));
+                    if (++gFusionSent == 1) {
+                        sdlog("[fuxi-sensord] first fusion6 dispatched q=(%.3f %.3f %.3f %.3f)",
+                              (double)gLastFusion.qx, (double)gLastFusion.qy, (double)gLastFusion.qz, (double)gLastFusion.qw);
+                    }
+                }
+                if (gDemand) sns_compass_set_gyro_ts(&gCompass, s->v, s->ts);
+                break;
+            }
+            case 3: {
+                double mx = (double)s->v[0] / 65536.0;
+                double my = (double)s->v[1] / 65536.0;
+                double mz = (double)s->v[2] / 65536.0;
+                gLastMag[0] = mx; gLastMag[1] = my; gLastMag[2] = mz;
+                gHaveMag = true;
+                if (wantMagDirect && gService[kMag] && compassEvent) {
+                    dispatchOne(kMag, compassEvent(NULL, monoTs(kMag), mx, my, mz, 0));
+                    if (++gMagSent == 1) sdlog("[fuxi-sensord] first mag dispatched (%.1f %.1f %.1f)", mx, my, mz);
+                }
+                if (gDemand) sns_compass_set_mag(&gCompass, s->v, s->acc);
+                break;
+            }
+            case 4: if (gDemand) sns_compass_set_mag_cal(&gCompass, s->v, s->acc); break;
+            case 5: if (gDemand) sns_compass_set_rotv(&gCompass, (const uint32_t *)s->v, s->acc); break;
+            default: break;
+            }
+        }
+        if (p.count < 64) break;
     }
-    if (!fresh) return;
+    if (!compassFresh) return;
     gHaveReport = true;
-    for (int k = kMotion; k < kServices; ++k) if (gInterval[k]) send(k);
+    if (activeInterval(kMotion)) send(kMotion);
+    if (activeInterval(kMotion9)) send(kMotion9);
     if (++gReports % 250 == 1)
         printf("[fuxi-sensord] heading %d.%d mag %d raw %d %d %d bias src %d (%d %d %d) cal %d disturbed %d\n", gCompass.last_heading_mdeg / 1000,
                gCompass.last_heading_mdeg / 100 % 10, gCompass.last_mag_heading_mdeg / 1000, gCompass.mag_raw[0] >> 16, gCompass.mag_raw[1] >> 16,
@@ -225,10 +478,15 @@ static void publish(void)
     bool all = true;
     for (int k = 0; k < kServices; ++k) {
         if (gService[k]) continue;
-        gProps[k] = [@{@"PrimaryUsagePage": @(kPage[k]), @"PrimaryUsage": @(kUsage[k]), @"Built-In": @YES, @"HIDDefaultBehavior": @YES,
-                       @"DeviceUsagePairs": @[@{@"DeviceUsagePage": @(kPage[k]), @"DeviceUsage": @(kUsage[k])}], @"Transport": @"SPU",
+        gReporting[k] = true;
+        gPower[k] = true;
+        gProps[k] = [@{@"PrimaryUsagePage": @(kPage[k]), @"PrimaryUsage": @(kUsage[k]),
+                       @"DeviceUsagePage": @(kPage[k]), @"DeviceUsage": @(kUsage[k]),
+                       @"Built-In": @YES, @"HIDDefaultBehavior": @YES,
+                       @"DeviceUsagePairs": @[@{@"DeviceUsagePage": @(kPage[k]), @"DeviceUsage": @(kUsage[k])}],
+                       @"Transport": @"SPU",
                        @"Product": [NSString stringWithFormat:@"Fuxi %s", kName[k]], @"VendorID": @0, @"ProductID": @(0x200 + k),
-                       @"ReportInterval": @0} mutableCopy];
+                       @"ReportInterval": @0, @"BatchInterval": @0} mutableCopy];
         if (k == kLight) {
             gProps[k][@"Orientation"] = @1;
             gProps[k][@"Placement"] = @1;
@@ -236,7 +494,7 @@ static void publish(void)
         }
         gService[k] = serviceCreate(gClient, (__bridge CFDictionaryRef)gProps[k], &kCallbacks, (void *)(intptr_t)k, NULL);
         static unsigned logged;
-        if (gService[k] || logged++ < 6) printf("[fuxi-sensord] service %s %s\n", kName[k], gService[k] ? "up" : "refused");
+        if (gService[k] || logged++ < 14) sdlog("[fuxi-sensord] service %s (%#x/%#x) %s", kName[k], kPage[k], kUsage[k], gService[k] ? "up" : "refused");
         all = all && gService[k];
     }
     if (!all) return;
@@ -377,10 +635,16 @@ void fxSensorsStart(void)
     SYM(serviceCreate, "IOHIDVirtualServiceClientCreateWithCallbacks");
     SYM(dispatchEvent, "IOHIDVirtualServiceClientDispatchEvent");
     SYM(lightEvent, "IOHIDEventCreateAmbientLightSensorEvent");
+    SYM(accelEvent, "IOHIDEventCreateAccelerometerEvent");
+    SYM(gyroEvent, "IOHIDEventCreateGyroEvent");
+    SYM(compassEvent, "IOHIDEventCreateCompassEvent");
     SYM(vendorEvent, "IOHIDEventCreateVendorDefinedEvent");
+    SYM(eventSetInt, "IOHIDEventSetIntegerValue");
 #undef SYM
+    fusion6Reset(&gFusion6);
     const bool ok = clientCreate && clientQueue && clientReset && serviceCreate && dispatchEvent && lightEvent && vendorEvent;
-    printf("[fuxi-sensord] start, HID interface %s\n", ok ? "found" : "missing");
+    sdlog("[fuxi-sensord] start, HID=%d accel=%d gyro=%d mag=%d setInt=%d",
+          ok, accelEvent != NULL, gyroEvent != NULL, compassEvent != NULL, eventSetInt != NULL);
     if (!ok) return;
     gQueue = dispatch_queue_create("org.unixnu.fuxi.sensord", DISPATCH_QUEUE_SERIAL);
     gTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, gQueue);

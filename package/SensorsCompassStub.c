@@ -6,7 +6,7 @@
  * order and read through FuxiSpuClient selector 7. One writer (the sensors thread). */
 extern uint64_t mach_absolute_time(void);
 struct fuxi_compass_sample {uint64_t ts; int32_t v[4]; int32_t acc; uint32_t type;};   /* type: 1 accel 2 gyro 3 mag 4 mag_cal 5 rotv */
-enum {kRing = 128};
+enum {kRing = 256};
 struct fuxi_compass_sample *fuxi_compass_ring;   /* kRing samples, allocated by fuxi_sensors.c (the kernel data segment is full) */
 static volatile uint32_t gHead;
 static void record(uint32_t type, const int32_t *v, unsigned n, int32_t acc, uint64_t ts)

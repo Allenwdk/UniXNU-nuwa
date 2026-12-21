@@ -16,16 +16,19 @@ extern "C" void proc_selfname(char *buf, int size);
 // light count} and the recorded compass samples (SensorsCompassStub.c). The compass streams stop with the client.
 struct fuxi_compass_sample {uint64_t ts; int32_t v[4]; int32_t acc; uint32_t type;};
 extern "C" uint32_t fuxi_compass_ring_read(uint32_t *cursor, struct fuxi_compass_sample *out, uint32_t max);
-extern "C" void fuxi_sensors_compass_demand(uint32_t interval_us);
+extern "C" void fuxi_sensors_set_demand(unsigned kind, uint32_t interval_us);
 extern "C" void fuxi_sensors_light(uint32_t out[2]);
 extern "C" uid_t kauth_getuid(void);
 
 class FuxiSpuClient : public IOUserClient {
     OSDeclareDefaultStructors(FuxiSpuClient)
 public:
-    uint32_t demand;
+    uint32_t demand, demandAccel, demandGyro, demandMag;
     IOReturn clientClose() override {
-        if (demand) {demand = 0; fuxi_sensors_compass_demand(0);}
+        if (demand) {demand = 0; fuxi_sensors_set_demand(7, 0);}
+        if (demandAccel) {demandAccel = 0; fuxi_sensors_set_demand(0, 0);}
+        if (demandGyro) {demandGyro = 0; fuxi_sensors_set_demand(1, 0);}
+        if (demandMag) {demandMag = 0; fuxi_sensors_set_demand(2, 0);}
         terminate();
         return kIOReturnSuccess;
     }
@@ -36,11 +39,18 @@ public:
         if (selector == 7) {
             args->scalarOutputCount = 0;
             if (kauth_getuid() != 0) return kIOReturnNotPrivileged;
-            if (args->structureInputSize != 8 || !args->structureInput || !args->structureOutput || room < 16 + sizeof(fuxi_compass_sample))
+            if ((args->structureInputSize != 8 && args->structureInputSize != 20) ||
+                !args->structureInput || !args->structureOutput || room < 16 + sizeof(fuxi_compass_sample))
                 return kIOReturnBadArgument;
-            uint32_t in[2], *out = (uint32_t *)args->structureOutput;
-            memcpy(in, args->structureInput, sizeof in);
-            if (in[0] != demand) {demand = in[0]; fuxi_sensors_compass_demand(demand);}
+            uint32_t in[5] = {};
+            uint32_t *out = (uint32_t *)args->structureOutput;
+            memcpy(in, args->structureInput, args->structureInputSize);
+            if (in[0] != demand) {demand = in[0]; fuxi_sensors_set_demand(7, demand);}
+            if (args->structureInputSize == 20) {
+                if (in[2] != demandAccel) {demandAccel = in[2]; fuxi_sensors_set_demand(0, demandAccel);}
+                if (in[3] != demandGyro) {demandGyro = in[3]; fuxi_sensors_set_demand(1, demandGyro);}
+                if (in[4] != demandMag) {demandMag = in[4]; fuxi_sensors_set_demand(2, demandMag);}
+            }
             out[0] = in[1];
             out[1] = fuxi_compass_ring_read(&out[0], (fuxi_compass_sample *)(void *)(out + 4), (room - 16) / (uint32_t)sizeof(fuxi_compass_sample));
             fuxi_sensors_light(out + 2);
