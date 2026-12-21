@@ -176,22 +176,34 @@ static void test_join_connected_disconnect_and_stale_callbacks() {
   CHECK((a.bits & WIFI_ACT_POST_LINK_METRICS) != 0);
   CHECK(a.assoc_modern && a.assoc_result == WIFI_ASSOC_OK && a.link_rssi_dbm == -49);
 
-  // Scan within 15s settle window with fresh BSS is answered from cache (2000 ms).
+  // Scan within 6s settle window with fresh BSS is answered from cache (350 ms).
   const uint32_t ch = 2462;
   CHECK(wifi_sm_scan_begin(&s, false, false, false, true, true, &ch, 1, 15000, &a, &goOnAir, &merged) == 0);
   CHECK(!goOnAir);
   CHECK(s.scan == WIFI_SCAN_CACHED);
-  CHECK(a.cached_delay_ms == 2000);
+  CHECK(a.cached_delay_ms == 350);
   wifi_sm_abort_scan(&s, &a);
   CHECK(s.scan == WIFI_SCAN_IDLE);
   CHECK((a.bits & (WIFI_ACT_CANCEL_CACHED_TIMER | WIFI_ACT_POST_SCAN_DONE)) ==
         (WIFI_ACT_CANCEL_CACHED_TIMER | WIFI_ACT_POST_SCAN_DONE));
 
-  // Scan after 15s settle window goes on air.
-  CHECK(wifi_sm_scan_begin(&s, false, false, false, true, true, &ch, 1, 30000, &a, &goOnAir, &merged) == 0);
+  // Passive background scan (mark_air=false) after settle window must not suppress a follow-up active scan.
+  CHECK(wifi_sm_scan_begin(&s, false, false, false, true, true, nullptr, 0, 20000, &a, &goOnAir, &merged) == 0);
   CHECK(goOnAir);
-  wifi_sm_scan_on_air_result(&s, 0, merged, &ch, 1, 30000);
-  wifi_sm_on_hw_scan_done(&s, 30500, &a);
+  wifi_sm_scan_on_air_result_ex(&s, 0, merged, nullptr, 0, 20000, false);
+  wifi_sm_on_hw_scan_done(&s, 21000, &a);
+  CHECK(a.bits == WIFI_ACT_POST_SCAN_DONE);
+  CHECK(wifi_sm_scan_begin(&s, false, false, false, true, true, &ch, 1, 22000, &a, &goOnAir, &merged) == 0);
+  CHECK(goOnAir);
+  wifi_sm_scan_on_air_result(&s, 0, merged, &ch, 1, 22000);
+  wifi_sm_on_hw_scan_done(&s, 22500, &a);
+  CHECK(a.bits == WIFI_ACT_POST_SCAN_DONE);
+
+  // Scan after 10s rescan window goes on air again.
+  CHECK(wifi_sm_scan_begin(&s, false, false, false, true, true, &ch, 1, 33000, &a, &goOnAir, &merged) == 0);
+  CHECK(goOnAir);
+  wifi_sm_scan_on_air_result(&s, 0, merged, &ch, 1, 33000);
+  wifi_sm_on_hw_scan_done(&s, 33500, &a);
   CHECK(a.bits == WIFI_ACT_POST_SCAN_DONE);
 
   // RSSI link update while connected works; invalid positive RSSI ignored.

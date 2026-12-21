@@ -22,10 +22,10 @@ static void test_supported_channels_and_roundtrip() {
   const uint16_t *mhz = wifi_proto_supported_mhz(&count);
   CHECK(mhz != nullptr);
   CHECK(count == FUXI_WIFI_SUPPORTED_CHANNEL_COUNT);
-  CHECK(count == 26u);
+  CHECK(count == 32u);
   CHECK(count <= SHENG_WIFI_SCAN_FREQUENCIES);
 
-  bool sawCh12 = false, sawCh13 = false, sawCh52 = false, sawCh64 = false, sawCh165 = false;
+  bool sawCh12 = false, sawCh13 = false, sawCh52 = false, sawCh64 = false, sawCh100 = false, sawCh140 = false, sawCh165 = false;
   for (size_t i = 0; i < count; ++i) {
     if (i > 0) CHECK(mhz[i] > mhz[i - 1]);
     struct sheng_wifi_channel ch{};
@@ -37,9 +37,11 @@ static void test_supported_channels_and_roundtrip() {
     if (mhz[i] == 2472u) { sawCh13 = true; CHECK(ch.channel == 13u && (ch.flags & SHENG_WIFI_CHANNEL_2GHZ)); }
     if (mhz[i] == 5260u) { sawCh52 = true; CHECK(ch.channel == 52u && (ch.flags & SHENG_WIFI_CHANNEL_5GHZ)); }
     if (mhz[i] == 5320u) { sawCh64 = true; CHECK(ch.channel == 64u && (ch.flags & SHENG_WIFI_CHANNEL_5GHZ)); }
+    if (mhz[i] == 5500u) { sawCh100 = true; CHECK(ch.channel == 100u && (ch.flags & SHENG_WIFI_CHANNEL_5GHZ)); }
+    if (mhz[i] == 5700u) { sawCh140 = true; CHECK(ch.channel == 140u && (ch.flags & SHENG_WIFI_CHANNEL_5GHZ)); }
     if (mhz[i] == 5825u) { sawCh165 = true; CHECK(ch.channel == 165u && (ch.flags & SHENG_WIFI_CHANNEL_5GHZ)); }
   }
-  CHECK(sawCh12 && sawCh13 && sawCh52 && sawCh64 && sawCh165);
+  CHECK(sawCh12 && sawCh13 && sawCh52 && sawCh64 && sawCh100 && sawCh140 && sawCh165);
 
   // Edge cases: ch 14 and out-of-range frequencies (must not underflow).
   struct sheng_wifi_channel ch{};
