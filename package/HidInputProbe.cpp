@@ -350,10 +350,10 @@ int fuxi_sensors_hid_node(const char *name) {
     }
     node->setName(name, gIODTPlane);
     node->setProperty("device_type", name);
-    const uint32_t usagePage = 0xff00u;
-    node->setProperty("device-usage-page", &usagePage, sizeof(usagePage));
-    const uint32_t usage = !strcmp(name, "accel") ? 3u : (!strcmp(name, "gyro") ? 9u : 0u);
-    if (usage) node->setProperty("device-usage", &usage, sizeof(usage));
+    uint32_t usagePage = 0xff00u;
+    node->setProperty("device-usage-page", &usagePage, (unsigned int)sizeof(usagePage));
+    uint32_t usage = !strcmp(name, "accel") ? 3u : (!strcmp(name, "gyro") ? 9u : 0u);
+    if (usage) node->setProperty("device-usage", &usage, (unsigned int)sizeof(usage));
     const bool ok = node->attachToParent(product, gIODTPlane);
     node->release();
     product->release();
