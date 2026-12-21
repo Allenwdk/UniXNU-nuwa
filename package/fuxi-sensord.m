@@ -8,7 +8,7 @@
 //   0xff00/9        built-in gyroscope (rad/s), for CoreMotion / CLIoHidInterface / Measure / locationd
 //   0xff00/0x0a     built-in magnetometer (uT), for locationd (CLMagnetometer)
 //   0xff0c/8 and /4 CMDeviceMotionReport::Compass (108 B), for locationd's CLCompass7 (heading)
-//   0xff0c/5        CLSensorFusionServiceSPU 6-DoF DeviceMotion (52 B type-3), for Measure Level / CoreMotion
+//   0xff0c/5        CLSensorFusionServiceSPU 6-DoF DeviceMotion (60 B type-3), for Measure Level / CoreMotion
 #import <Foundation/Foundation.h>
 #import <IOKit/IOKitLib.h>
 #include <objc/message.h>
@@ -48,15 +48,16 @@ static void (*eventSetInt)(Ref, uint32_t field, CFIndex value);
 typedef struct {uint64_t ts; int32_t v[4]; int32_t acc; uint32_t type;} Sample;
 typedef struct {uint32_t cursor, count, light, lightCount; Sample s[64];} Poll;
 typedef struct __attribute__((packed)) {
-    uint8_t  type;          /* 3: 6-DoF SPU DeviceMotion (52 B) */
-    uint16_t status;        /* 0x0100: initialized */
+    uint8_t  type;          /* 3: 6-DoF SPU DeviceMotion (60 B on iOS 27.0.1 24A446 CoreMotion) */
+    uint16_t status;        /* 0x0304: Init | Gravity | GyroCal */
     uint8_t  pad0;
     uint64_t client_id;     /* monotonic sample sequence */
     float    qx, qy, qz, qw;/* unit quaternion, scalar w LAST */
     float    rx, ry, rz;    /* rotationRate (rad/s) */
     float    ax, ay, az;    /* userAcceleration (g) */
+    double   extra;         /* 8 B trailing field copied to sample+0x64 (0.0) */
 } FuxiSpuFusionV3;
-_Static_assert(sizeof(FuxiSpuFusionV3) == 52u, "SPU 6-DoF fusion type-3 report must be 52 B");
+_Static_assert(sizeof(FuxiSpuFusionV3) == 60u, "SPU 6-DoF fusion type-3 report must be 60 B");
 
 typedef struct {
     float qx, qy, qz, qw;
@@ -183,7 +184,7 @@ static void fusion6StepGyro(FuxiFusion6 *st, float rx, float ry, float rz, uint6
     fusion6Gravity(st->qx, st->qy, st->qz, st->qw, &gx, &gy, &gz);
     memset(out, 0, sizeof *out);
     out->type = 3u;
-    out->status = 0x0100u;
+    out->status = 0x0304u;  /* Init (0x100) | Gravity (0x4) | GyroCal (0x200) */
     out->client_id = ++st->seq;
     out->qx = st->qx; out->qy = st->qy; out->qz = st->qz; out->qw = st->qw;
     out->rx = rx; out->ry = ry; out->rz = rz;
@@ -192,6 +193,7 @@ static void fusion6StepGyro(FuxiFusion6 *st, float rx, float ry, float rz, uint6
         out->ay = st->last_ay - gy;
         out->az = st->last_az - gz;
     }
+    out->extra = 0.0;
 }
 
 static void setPeriod(uint64_t ms)

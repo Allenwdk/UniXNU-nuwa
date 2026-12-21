@@ -45,6 +45,7 @@ static const char *const kDefaultProcesses[] = {
     "akd", "Preferences", "accountsd", "appleaccountd", "familycircled", "Family", "cdpd",
     "amsaccountsd", "adid", "absd", "fuxi-anisetted", "fuxi-sapd", "installd", "fairplayd.H2",
     "locationd", "fuxi-sensord", "Measure", "GeneralMapsWidget", "Maps",
+    "wifid",
     "NativeAdrenoMetalPlugin.dylib",
 };
 static char gProcesses[96][48];
@@ -151,6 +152,7 @@ static bool urgent(const char *text)
         "PencilKit", "InstalledApps", "SettingsHost", "AppSystemSettings",
         "AMSBag", "AMSError", "Journaling", "Moments", "Freeform", "Podcasts", "MobileStore", "Translate",
         "AppStore", "appstored", "itunesstored", "jetpackassetd", "Music", "amsengagementd", "storekitd", "itunescloudd", "Weather", "weatherd", "kbsync", "Keybag", "Mescal", "FairPlay",
+        "AutoJoin", "autojoin", "auto-join", "Auto-Join", "KnownNetwork", "WiFiAutoJoin", "FirstAutoJoin",
     };
     for (unsigned i = 0; i < sizeof words / sizeof words[0]; ++i) if (strstr(text, words[i])) return true;
     return false;
@@ -206,7 +208,17 @@ int main(void)
             ++kept;
             const bool isSb = !strcmp(name, "SpringBoard");
             const bool sbAllowed = !isSb || strstr(text, "FuxiAutoLock") || strstr(text, "IdleTimer") || strstr(text, "AutoLock");
-            if (sbAllowed && !noisy(text) && urgent(text)) {
+            const bool isWifi = !strcmp(name, "wifid");
+            const bool wifiAllowed = !isWifi || strstr(text, "AutoJoin") || strstr(text, "autojoin") ||
+                                     strstr(text, "auto-join") || strstr(text, "Auto-Join") ||
+                                     strstr(text, "Known") || strstr(text, "Join") || strstr(text, "join") ||
+                                     strstr(text, "Keychain") || strstr(text, "keychain") ||
+                                     strstr(text, "Password") || strstr(text, "password") ||
+                                     strstr(text, "Unlock") || strstr(text, "unlock") ||
+                                     strstr(text, "Restrict") || strstr(text, "restrict") ||
+                                     strstr(text, "fail") || strstr(text, "Fail") ||
+                                     strstr(text, "error") || strstr(text, "Error");
+            if (sbAllowed && wifiAllowed && !noisy(text) && (urgent(text) || isWifi)) {
                 const double t = now();
                 const double at = t - started;
                 if (t - windowStart >= 1.0) {
