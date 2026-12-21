@@ -86,7 +86,7 @@ enum {
   kSsid = 1, kAuthType = 2, kCipherKey = 3, kChannel = 4, kPowerSave = 5, kTxPower = 7, kRate = 8, kBssid = 9, kScanReq = 10, kScanResult = 11,
   kCardCaps = 12, kState = 13, kPhyMode = 14, kOpMode = 15, kRssi = 16, kNoise = 17, kPower = 19, kAssociate = 20, kAssociateResult = 21,
   kDisassociate = 22, kSupportedChannels = 27, kLocale = 28, kDeauth = 29, kDriverVersion = 43, kHardwareVersion = 44, kCountryCode = 51,
-  kRadioInfo = 54, kScanReqMultiple = 86, kScanCacheClear = 90, kCurrentNetwork = 103, kChannelsInfo = 207, kHwSupportedChannels = 254,
+  kRadioInfo = 54, kScanReqMultiple = 86, kScanCacheClear = 90, kCurrentNetwork = 103, kRssiBounds = 106, kChannelsInfo = 207, kHwSupportedChannels = 254,
   kAbortScan = 382,
 };
 // The scan request's type field (offset 0x34): 3 asks for the results already held; the framework reads them at once, without waiting
@@ -137,6 +137,10 @@ static_assert(sizeof(assoc_request) == 592 && __builtin_offsetof(assoc_request, 
 static_assert(sizeof(assoc_request27) == 656 && __builtin_offsetof(assoc_request27, network) == 0x10, "24A446 association layout");
 static_assert(sizeof(channels_list) == 4824, "channel list layout");
 static_assert(sizeof(link_event) == 32, "link event layout");
+static_assert(sizeof(WifiAppleRssiBounds) == 16 &&
+              __builtin_offsetof(WifiAppleRssiBounds, rssi_min) == 4 &&
+              __builtin_offsetof(WifiAppleRssiBounds, rssi_max) == 8 &&
+              __builtin_offsetof(WifiAppleRssiBounds, rssi_threshold) == 12, "rssi bounds layout");
 
 ifnet_t gIf;
 uint8_t gMac[6];
@@ -935,11 +939,12 @@ int exec_cmd(WifiCmd &c) {
     WifiActions act{};
     bool goOnAir = false, merged = false;
     state_lock();
-    const int smRc = wifi_sm_scan_begin(&gSm, c.scan_type == kScanTypeCached, c.ssid_len > 0,
-                                        raw.state >= NW_STA_AUTH && raw.state < NW_STA_UP,
-                                        raw.state == NW_STA_UP, freshHeld > 0,
-                                        c.mhz_count ? c.mhz : nullptr, c.mhz_count,
-                                        now, &act, &goOnAir, &merged);
+    const int smRc = wifi_sm_scan_begin_ex(&gSm, c.scan_type == kScanTypeCached, c.ssid_len > 0,
+                                           c.scan_type == 2u,
+                                           raw.state >= NW_STA_AUTH && raw.state < NW_STA_UP,
+                                           raw.state == NW_STA_UP, freshHeld > 0,
+                                           c.mhz_count ? c.mhz : nullptr, c.mhz_count,
+                                           now, &act, &goOnAir, &merged);
     const enum WifiRadioState radio = gSm.radio;
     uint32_t cooldownMs = 0;
     if (!smRc && goOnAir && !merged) {
@@ -983,11 +988,20 @@ int exec_cmd(WifiCmd &c) {
         c.ssid_len && c.ssid_len <= 32 ? c.ssid : nullptr, c.ssid_len <= 32 ? c.ssid_len : 0,
         scanMhz, scanMhzCount);
     state_lock();
+    const bool wasOnAir = gSm.scan == WIFI_SCAN_ON_AIR;
     // Do not let passive background scans (type 2, e.g. locationd) mark air->every_ms and suppress
     // subsequent active Settings Wi-Fi scans (type 1).
     wifi_sm_scan_on_air_result_ex(&gSm, result, merged, c.mhz_count ? c.mhz : nullptr, c.mhz_count,
                                   airNow, c.scan_type != 2u);
     state_unlock();
+    if (result && !merged && wasOnAir) {
+      // If the firmware refuses an on-air scan, release wifid from waiting on kEvScanDone
+      // until the 22 s watchdog by answering from cache immediately.
+      WifiActions failAct{}; failAct.bits |= WIFI_ACT_POST_SCAN_DONE;
+      execute_actions(failAct);
+      static unsigned failShown;
+      if (failShown++ < 64) log(4, "wifi-net: on-air scan failed (%d): scan done posted from cache (fresh=%d)", result, fresh_bss_count());
+    }
     if (result) {
       log(4, "wifi-net: scan rejected by module (%d, radio=%u sta=%u)", result, radio, raw.state);
       return ENETDOWN;
@@ -1269,6 +1283,11 @@ int apple80211(bool set, apple80211req &rq) {
   case kSsid: if (st.state < NW_STA_ASSOC) return ENOENT; return answer_bytes(rq, st.ssid, st.ssid_len);
   case kBssid: if (st.state < NW_STA_ASSOC) return ENOENT; return answer_bytes(rq, st.bssid, 6);
   case kChannel: if (st.state < NW_STA_AUTH) return ENOENT; w[0] = 1; fill_channel(*reinterpret_cast<channel *>(out.raw + 4), st.freq_mhz); return copy_out(rq, w, 16);
+  case kRssiBounds: {
+    WifiAppleRssiBounds bounds{};
+    wifi_proto_fill_rssi_bounds(&bounds);
+    return copy_out(rq, &bounds, sizeof bounds);
+  }
   case kRssi: case kNoise: {   // {version, radios, unit (0: dBm), per chain[4], aggregate, extension per chain[4], its aggregate}
     if (type == kRssi && st.state != NW_STA_UP) return ENOENT;
     int32_t rssi = static_cast<int32_t>(st.signal_dbm);

@@ -426,6 +426,43 @@ static void test_cooldown_and_display_sleep_suppression() {
   CHECK(goOnAir && s.scan == WIFI_SCAN_ON_AIR);
 }
 
+static void test_passive_bg_coalescing_and_on_air_abort() {
+  WifiControlState s;
+  WifiActions a;
+  wifi_sm_init(&s, false);
+
+  const uint32_t ch = 2462;
+  bool goOnAir = false, merged = false;
+  // Initial active scan completes at t=3000.
+  CHECK(wifi_sm_scan_begin_ex(&s, false, false, false, false, false, false, &ch, 1, 2000, &a, &goOnAir, &merged) == 0);
+  CHECK(goOnAir && s.scan == WIFI_SCAN_ON_AIR);
+  wifi_sm_scan_on_air_result(&s, 0, merged, &ch, 1, 2000);
+  wifi_sm_on_hw_scan_done(&s, 3000, &a);
+  CHECK(a.bits == WIFI_ACT_POST_SCAN_DONE);
+
+  // Passive background scan (type 2) 18 ms later while disconnected with fresh BSS is served from cache.
+  CHECK(wifi_sm_scan_begin_ex(&s, false, false, true, false, false, true, nullptr, 0, 3018, &a, &goOnAir, &merged) == 0);
+  CHECK(!goOnAir && s.scan == WIFI_SCAN_CACHED);
+  CHECK(a.cached_delay_ms == 350);
+  wifi_sm_abort_scan(&s, &a);
+  CHECK(s.scan == WIFI_SCAN_IDLE);
+
+  // Active scan (type 1) right away still goes on-air immediately.
+  CHECK(wifi_sm_scan_begin_ex(&s, false, false, false, false, false, true, &ch, 1, 3100, &a, &goOnAir, &merged) == 0);
+  CHECK(goOnAir && s.scan == WIFI_SCAN_ON_AIR);
+
+  // Aborting an in-flight on-air scan immediately releases wifid and drops late hw scan-done.
+  wifi_sm_abort_scan(&s, &a);
+  CHECK(s.scan == WIFI_SCAN_IDLE);
+  CHECK(a.bits == WIFI_ACT_POST_SCAN_DONE);
+  wifi_sm_on_hw_scan_done(&s, 4500, &a);
+  CHECK(a.bits == WIFI_ACT_NONE && s.stale_scan_dropped == 1);
+
+  // Passive background scan after 8 s cooldown goes on-air normally.
+  CHECK(wifi_sm_scan_begin_ex(&s, false, false, true, false, false, true, nullptr, 0, 11500, &a, &goOnAir, &merged) == 0);
+  CHECK(goOnAir && s.scan == WIFI_SCAN_ON_AIR);
+}
+
 int main() {
   test_initial_and_cached_scan();
   test_on_air_scan_and_power_generation_isolation();
@@ -434,6 +471,7 @@ int main() {
   test_link_lost_during_join_and_keep_join();
   test_watchdogs_and_effective_state();
   test_cooldown_and_display_sleep_suppression();
+  test_passive_bg_coalescing_and_on_air_abort();
   std::printf("wifi_state_machine_host: PASS (%d checks)\n", gChecks);
   return 0;
 }

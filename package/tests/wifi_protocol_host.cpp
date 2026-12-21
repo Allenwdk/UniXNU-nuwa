@@ -172,12 +172,28 @@ static void test_scan_dedup() {
   CHECK(!wifi_scan_dedup_seen_or_add(&d, b1));
 }
 
+static void test_rssi_bounds() {
+  struct WifiAppleRssiBounds b{};
+  static_assert(sizeof(b) == 16u, "APPLE80211_IOC_RSSI_BOUNDS wire size");
+  static_assert(__builtin_offsetof(struct WifiAppleRssiBounds, version) == 0u, "version offset");
+  static_assert(__builtin_offsetof(struct WifiAppleRssiBounds, rssi_min) == 4u, "rssi_min offset");
+  static_assert(__builtin_offsetof(struct WifiAppleRssiBounds, rssi_max) == 8u, "rssi_max offset");
+  static_assert(__builtin_offsetof(struct WifiAppleRssiBounds, rssi_threshold) == 12u, "rssi_threshold offset");
+  wifi_proto_fill_rssi_bounds(&b);
+  CHECK(b.version == 1u);
+  CHECK(b.rssi_min == -100);
+  CHECK(b.rssi_max == 0);
+  CHECK(b.rssi_threshold == -80);
+  CHECK(b.rssi_min < b.rssi_threshold && b.rssi_threshold < b.rssi_max);
+}
+
 int main() {
   test_supported_channels_and_roundtrip();
   test_snr_and_phy_mode();
   test_country_ie_and_locale();
   test_synthesize_current_network();
   test_scan_dedup();
+  test_rssi_bounds();
   std::printf("wifi_protocol_host: PASS (%d checks)\n", gChecks);
   return 0;
 }
