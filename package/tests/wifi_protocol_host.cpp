@@ -187,6 +187,20 @@ static void test_rssi_bounds() {
   CHECK(b.rssi_min < b.rssi_threshold && b.rssi_threshold < b.rssi_max);
 }
 
+static void test_event_filter() {
+  struct WifiAppleEventFilter f{};
+  static_assert(sizeof(f) == 33u, "Apple80211FilterMonitoringEvent ioctl 564 wire size");
+  static_assert(__builtin_offsetof(struct WifiAppleEventFilter, enable) == 0u, "enable offset");
+  static_assert(__builtin_offsetof(struct WifiAppleEventFilter, mask) == 1u, "mask offset");
+  CHECK(wifi_proto_event_filter_popcount(&f) == 0u);
+  CHECK(wifi_proto_event_filter_popcount(nullptr) == 0u);
+  f.enable = 1u;
+  f.mask[0] = 0x1eu;  // bits 1,2,3,4
+  f.mask[1] = 0x06u;  // bits 9,10
+  f.mask[31] = 0x80u; // bit 255
+  CHECK(wifi_proto_event_filter_popcount(&f) == 7u);
+}
+
 int main() {
   test_supported_channels_and_roundtrip();
   test_snr_and_phy_mode();
@@ -194,6 +208,7 @@ int main() {
   test_synthesize_current_network();
   test_scan_dedup();
   test_rssi_bounds();
+  test_event_filter();
   std::printf("wifi_protocol_host: PASS (%d checks)\n", gChecks);
   return 0;
 }

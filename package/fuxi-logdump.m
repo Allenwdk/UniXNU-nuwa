@@ -216,6 +216,7 @@ int main(void)
                                      strstr(text, "Password") || strstr(text, "password") ||
                                      strstr(text, "Unlock") || strstr(text, "unlock") ||
                                      strstr(text, "Restrict") || strstr(text, "restrict") ||
+                                     strstr(text, "{IP") || strstr(text, "Primary") || strstr(text, "routable") ||
                                      strstr(text, "fail") || strstr(text, "Fail") ||
                                      strstr(text, "error") || strstr(text, "Error");
             if (sbAllowed && wifiAllowed && !noisy(text) && (urgent(text) || isWifi)) {
