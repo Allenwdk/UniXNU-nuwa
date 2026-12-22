@@ -750,7 +750,7 @@ void pLog(int level, const char *line) {
     const bool request = has(line, "wifi-net: request");
     const bool scanRow = has(line, "wifi-net: scan result ");
     const bool reqErr = request && has(line, "-> 102");
-    if (request ? (level <= 6 && (fuxiRequests++ < 100 || (reqErr && fuxiPrinted++ < 4000)))
+    if (request ? (level <= 6 && (fuxiRequests++ < 40 || (reqErr && fuxiPrinted++ < 4000)))
                 : scanRow ? (level <= 6 && fuxiScanRows++ < 40)
                           : (level <= 6 && fuxiPrinted++ < 4000))
         printf("[fuxi-wifi] %s\n", native_wifi_text[i]);

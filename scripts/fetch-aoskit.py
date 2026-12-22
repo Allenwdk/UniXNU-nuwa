@@ -133,7 +133,6 @@ def main() -> None:
     args = parser.parse_args()
 
     reuse = [p.expanduser().resolve() for p in args.reuse]
-    reuse.append(DEVICE / 'out/absinthe-relay-win/AOSKit_x86_64')
     cached = ensure_aoskit(args.cache_dir.expanduser().resolve(), reuse)
 
     out_dir = args.output.expanduser().resolve()

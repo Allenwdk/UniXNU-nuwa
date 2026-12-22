@@ -514,7 +514,9 @@ def check_symbol_hygiene():
     call_re = re.compile(r'\b(?:printf|IOLog)\s*\(\s*"((?:[^"\\]|\\.)*)"')
     too_many = []
     for ext in ('*.c', '*.cpp', '*.h'):
-        for src_path in sorted((DEVICE / 'package').glob(ext)):
+        for src_path in sorted((DEVICE / 'package').rglob(ext)):
+            if 'tests' in src_path.parts:
+                continue
             for lineno, line in enumerate(src_path.read_text(errors='ignore').splitlines(), 1):
                 for m in call_re.finditer(line):
                     n = len(spec_re.findall(m.group(1)))
