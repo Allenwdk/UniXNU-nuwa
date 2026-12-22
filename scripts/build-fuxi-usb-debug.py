@@ -197,6 +197,7 @@ def main() -> None:
     shot_src.write_text(shot_text.replace(old_pixels, new_pixels, 1).replace(old_capture, new_capture, 1))
 
     defines = [
+        '-Oz',
         '-I' + str(staged),
         '-I' + str(staged / 'kernel'),
         '-I' + str(staged / 'include'),
