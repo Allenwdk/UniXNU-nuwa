@@ -137,27 +137,32 @@ jobs:
           path: UniXNU/build/adreno-metal-bridge/ios27
           key: m2v-bridge-ios27-${{ hashFiles('UniXNU/scripts/data/gpu-metal-vulkan-inputs.json', 'UniXNU/drivers/AdrenoMetal/bridge/*.rs', 'UniXNU/drivers/AdrenoMetal/bridge/patches/*.patch', 'UniXNU/drivers/AdrenoMetal/shaders/*.ll', 'UniXNU/scripts/build-adreno-metal-bridge.py', 'UniXNU-fuxi/patches/metal2vulkan-*.patch') }}
       - name: pin ath12k freebsd sources
-        # Ath12kWifi tools/fetch-sources.py clones the branch named by source-lock.json "ref" and
-        # then requires its head to equal the locked commit. releng/15.1 moves, so the check fails
-        # as soon as upstream commits. Pre-seed deps/freebsd at the locked commit before
-        # build-wifi-userspace.py / build-ath12k-wifi.py run fetch-sources.sh.
+        # Pre-seed deps/freebsd at the commit locked in Ath12kWifi tools/source-lock.json
+        # before build-wifi-userspace.py / build-ath12k-wifi.py run fetch-sources.sh, so
+        # releng/15.1 branch movement never causes a mismatch regardless of Ath12kWifi pin.
         if: ${{ !inputs.root_image_only }}
-        env:
-          FREEBSD_LOCKED: 95719d8a895bf8170851e9844d9b4092b1d2b6fe
         run: |
-          deps=UniXNU/out/feeds/Ath12kWifi-eb060acf/deps/freebsd
-          if [ -d "$deps/.git" ] && [ "$(git -C "$deps" rev-parse HEAD)" = "$FREEBSD_LOCKED" ]; then
-            echo "freebsd already at $FREEBSD_LOCKED"
+          shopt -s nullglob
+          candidates=(UniXNU/out/feeds/Ath12kWifi-*)
+          if [ "${#candidates[@]}" -eq 0 ]; then
+            echo "no Ath12kWifi feed checkout found under UniXNU/out/feeds" >&2
+            exit 1
+          fi
+          ath="${candidates[0]}"
+          locked=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["freebsd"]["commit"])' "$ath/tools/source-lock.json")
+          deps="$ath/deps/freebsd"
+          if [ -d "$deps/.git" ] && [ "$(git -C "$deps" rev-parse HEAD)" = "$locked" ]; then
+            echo "freebsd already at $locked ($ath)"
             exit 0
           fi
           rm -rf "$deps"
           git init -q "$deps"
           git -C "$deps" remote add origin https://github.com/freebsd/freebsd-src.git
-          git -C "$deps" fetch --depth 1 --filter=blob:none origin "$FREEBSD_LOCKED"
+          git -C "$deps" fetch --depth 1 --filter=blob:none origin "$locked"
           git -C "$deps" checkout -q FETCH_HEAD
           git -C "$deps" sparse-checkout init --no-cone
-          test "$(git -C "$deps" rev-parse HEAD)" = "$FREEBSD_LOCKED"
-          echo "freebsd pinned at $FREEBSD_LOCKED"
+          test "$(git -C "$deps" rev-parse HEAD)" = "$locked"
+          echo "freebsd pinned at $locked ($ath)"
       - name: restore wcn7850 firmware cache
         if: ${{ !inputs.root_image_only }}
         uses: actions/cache@v4

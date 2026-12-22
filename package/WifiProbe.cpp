@@ -87,6 +87,7 @@ char native_wifi_note[16][112]; volatile uint32_t native_wifi_note_n;}
 extern kmod_info_t g_kernel_kmod_info;
 extern "C" void native_wifi_net_static_init(void) __asm__("__GLOBAL__sub_I_WifiNet.cpp");
 extern "C" void sheng_wifi_net_start(const uint8_t mac[6]);
+extern "C" void sheng_wifi_awdl_start(const uint8_t mac[6]) __attribute__((weak_import));
 namespace {
 constexpr uint64_t kGcc = 0x100000, kTlmm = 0xf100000, kParf = 0x1c00000, kDbi = 0x60000000, kPhy = 0x1c06000, kTcsrClkref = 0x1fd5000;
 constexpr uint64_t kAtu = 0x60001000, kConfig = 0x60100000;
@@ -629,7 +630,7 @@ void endpointLinkSetup(uint64_t sinkAddress) {
 // ---- Stage 6: the WiFi module (Ath12kWifi) on this board. It does its own chip power-up, MHI boot, QRTR/QMI and driver start; the board provides
 // register access, configuration space, DMA memory from the endpoint's SMMU window, Data firmware files, a clock and a log.
 // The block table is allocated once, at the first start (a static table would sit in the kernel's __DATA).
-constexpr unsigned kArenaBlocks = 16384;
+constexpr unsigned kArenaBlocks = 32768;
 struct Arena {uint8_t *va; uint64_t iova; size_t bytes; struct Block {uint32_t off, size; bool used;} *blocks; unsigned count; size_t used, peak; unsigned failures;} gArena;
 bool arenaInit() {
     if (&native_ufs_extra_va == nullptr || !native_ufs_extra_va || !native_ufs_extra_bytes) return false;
@@ -1060,6 +1061,7 @@ void netStart() {
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
     // macOS: WifiNet.cpp defines no classes there (en0 is ShengEthernet of the original IONetworkingFamily).
     sheng_wifi_net_start(status.mac);
+    if (sheng_wifi_awdl_start) sheng_wifi_awdl_start(status.mac);
 #else
     void *handle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
     if (!handle) {native_wifi_logf(3, "wifi: network classes: no module handle"); return;}
@@ -1067,6 +1069,7 @@ void netStart() {
     const OSReturn r = OSMetaClass::postModLoad(handle);
     if (r) {native_wifi_logf(3, "wifi: network classes not registered: %d", (int)r); return;}
     sheng_wifi_net_start(status.mac);
+    if (sheng_wifi_awdl_start) sheng_wifi_awdl_start(status.mac);
 #endif
 }
 
@@ -1226,6 +1229,7 @@ void wifiStack(volatile uint32_t *m, uint64_t barBytes) {
     board.bar = const_cast<uint32_t *>(m); board.bar_len = barBytes; board.device_id = (uint16_t)(gCfg[0] >> 16); board.msi_cap = (uint16_t)gMsiCap; board.irq_base = 1000;
     board.cfg_read = pCfgRead; board.cfg_write = pCfgWrite; board.msi_target = pMsiTarget; board.map_phys = nullptr;
     board.diagnostics = diagnostics;   // log-wifi=1: the module also asks the firmware for its receive statistics ("wifi: fw stats" lines)
+    { uint32_t mrrs = 512; PE_parse_boot_argn("wifi-mrrs", &mrrs, sizeof mrrs); board.pci_mrrs = static_cast<uint16_t>(mrrs); }
     // the board's address window for the endpoint to reach sleep clock and sibling blocks is already set up by the earlier stages
     st[0] = 20;
     Fw firmware{};

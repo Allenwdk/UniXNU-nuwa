@@ -489,6 +489,10 @@ def check_host_tests():
             ([clangxx, '-std=c++17', '-O2', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
               '-I', str(DEVICE / 'package'), str(DEVICE / 'package/tests/wifi_protocol_host.cpp'), '-o', str(out / 't_wp')],
              out / 't_wp'),
+            ([clangxx, '-std=c++17', '-O2', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
+              '-I', str(DEVICE / 'package'), '-I', str(DEVICE / 'package/tests/awdl_stub'),
+              str(DEVICE / 'package/tests/wifi_awdl_host.cpp'), '-o', str(out / 't_awdl')],
+             out / 't_awdl'),
         ]
         for cc, exe in tests:
             run_cmd(cc)
@@ -518,6 +522,24 @@ def check_symbol_hygiene():
 
     # Guard against XNU kernel printf()/IOLog() exceeding OS_LOG_BUFFER_MAX_SIZE (256 B / 240 B payload):
     # passing > ~40 scalar format specifiers hangs inside os_log_with_args() at 100% CPU before _doprnt().
+    awdl_src = (DEVICE / 'package/WifiAwdl.cpp').read_text()
+    wifi_net_src = (DEVICE / 'package/WifiNet.cpp').read_text()
+    bt_src = (DEVICE / 'package/BluetoothProbe.cpp').read_text()
+    for needle in ('mbuf_allocpacket(MBUF_DONTWAIT, len + kAlign, &maxchunks, &m)',
+                   'bpf_tap_in(ifp, DLT_EN10MB, m, nullptr, 0);',
+                   'bpf_tap_out(ifp, DLT_EN10MB, m, nullptr, 0);',
+                   'sheng_ethernet_awdl_post_event(code, payload, length);',
+                   'sheng_bt_set_awdl_coex'):
+        if needle not in awdl_src:
+            raise CheckFailure(f'package/WifiAwdl.cpp missing AWDL invariant: {needle}')
+    for needle in ('class IO80211P2PInterface', 'class IO80211APIUserClient',
+                   'kAwdlEflags = 0x003e0000u', '"IO80211VirtualInterfaceRole", "AirLink"',
+                   'clientMemoryForType(', 'sheng_ethernet_awdl_post_event(',
+                   'kVirtualIfCreate = 94', 'kVirtualIfState = 503'):
+        if needle not in wifi_net_src:
+            raise CheckFailure(f'package/WifiNet.cpp missing AWDL invariant: {needle}')
+    if 'qbt_set_wifi_coex(' not in bt_src or 'sheng_bt_set_awdl_coex(' not in bt_src:
+        raise CheckFailure('package/BluetoothProbe.cpp missing WCN7850 AWDL/BT coexistence hook')
     spec_re = re.compile(r'%(?!%)[#0\- +]*\d*(?:\.\d+)?(?:ll|l|h|hh|z)?[duxXcsfp]')
     call_re = re.compile(r'\b(?:printf|IOLog)\s*\(\s*"((?:[^"\\]|\\.)*)"')
     too_many = []
