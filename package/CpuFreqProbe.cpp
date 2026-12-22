@@ -84,6 +84,9 @@ bool sheng_thermal_boost_snapshot(ShengThermalBoostSnapshot *out);
 extern volatile uint32_t armcpu_cpu_init_completed;
 void sched_perfcontrol_update_recommended_cores(uint32_t recommended_cores);
 uint64_t sheng_cpu_idle_mach(int cpu);
+processor_t cpu_to_processor(int cpu);
+processor_t thread_bind(processor_t processor);
+int cpu_number(void);
 }
 static_assert(sizeof(native_cpufreq_rec) == 32, "cpufreq record");
 enum {kCpuFreqRing = 32768};   // BootDiagExport.c CpuFreqRing
@@ -1098,6 +1101,85 @@ void governorThread(void *, wait_result_t) {
         }
     }
 }
+
+struct CpuMmfrSample {
+    int32_t cur;
+    uint64_t midr;
+    uint64_t mpidr;
+    uint64_t mmfr0;
+    uint64_t mmfr1;
+    uint64_t mmfr2;
+    bool ok;
+};
+
+void printCpuMmfrReport(const CpuMmfrSample (&samples)[8], unsigned pass) {
+    unsigned boundOk = 0, tgran16Ok = 0;
+    unsigned minTgran16 = 0xfu;
+    for (unsigned c = 0; c < 8; ++c) {
+        if (!samples[c].ok) { minTgran16 = 0u; continue; }
+        if (samples[c].cur == static_cast<int32_t>(c)) ++boundOk;
+        const unsigned tg16 = static_cast<unsigned>((samples[c].mmfr0 >> 20) & 0xfu);
+        if (tg16 == 1u || tg16 == 2u) ++tgran16Ok;
+        if (tg16 < minTgran16) minTgran16 = tg16;
+    }
+    if (minTgran16 == 0xfu) minTgran16 = 0u;
+    printf("[fuxi-tgran16] pass=%u all_cores_16k=%u (tgran16_ok=%u/8 bound=%u/8 min_tgran16=%u)\n",
+           pass, (boundOk == 8u && tgran16Ok == 8u) ? 1u : 0u, tgran16Ok, boundOk, minTgran16);
+    for (unsigned c = 0; c < 8; ++c) {
+        const CpuMmfrSample &s = samples[c];
+        if (!s.ok) {
+            printf("[fuxi-tgran16] cpu=%u offline\n", c);
+            continue;
+        }
+        const unsigned pa = static_cast<unsigned>(s.mmfr0 & 0xfu);
+        const unsigned asid = static_cast<unsigned>((s.mmfr0 >> 4) & 0xfu);
+        const unsigned tg16 = static_cast<unsigned>((s.mmfr0 >> 20) & 0xfu);
+        const unsigned tg64 = static_cast<unsigned>((s.mmfr0 >> 24) & 0xfu);
+        const unsigned tg4 = static_cast<unsigned>((s.mmfr0 >> 28) & 0xfu);
+        const unsigned tg16_2 = static_cast<unsigned>((s.mmfr0 >> 32) & 0xfu);
+        const unsigned part = static_cast<unsigned>((s.midr >> 4) & 0xfffu);
+        printf("[fuxi-tgran16] cpu=%u cur=%d part=0x%03x midr=0x%08llx mpidr=0x%llx mmfr0=0x%016llx tg16=%u tg16_2=%u tg4=%u tg64=%u pa=%u asid=%u mmfr1=0x%016llx mmfr2=0x%016llx\n",
+               c, s.cur, part, (unsigned long long)s.midr, (unsigned long long)s.mpidr,
+               (unsigned long long)s.mmfr0, tg16, tg16_2, tg4, tg64, pa, asid,
+               (unsigned long long)s.mmfr1, (unsigned long long)s.mmfr2);
+    }
+}
+
+void fuxiTgran16ProbeThread(void *, wait_result_t) {
+    thread_set_thread_name(current_thread(), "fuxi-tgran16-probe");
+    for (unsigned wait = 0; wait < 75; ++wait) {
+        if (__atomic_load_n(&armcpu_cpu_init_completed, __ATOMIC_ACQUIRE) != 0) break;
+        IOSleep(200);
+    }
+    IOSleep(200);
+    CpuMmfrSample samples[8] = {};
+    for (int c = 0; c < 8; ++c) {
+        processor_t proc = cpu_to_processor(c);
+        if (!proc) continue;
+        thread_bind(proc);
+        thread_block(THREAD_CONTINUE_NULL);
+        samples[c].cur = cpu_number();
+        samples[c].midr = __builtin_arm_rsr64("MIDR_EL1");
+        samples[c].mpidr = __builtin_arm_rsr64("MPIDR_EL1");
+        samples[c].mmfr0 = __builtin_arm_rsr64("ID_AA64MMFR0_EL1");
+        samples[c].mmfr1 = __builtin_arm_rsr64("ID_AA64MMFR1_EL1");
+        samples[c].mmfr2 = __builtin_arm_rsr64("ID_AA64MMFR2_EL1");
+        samples[c].ok = true;
+    }
+    thread_bind(nullptr);
+    thread_block(THREAD_CONTINUE_NULL);
+
+    printCpuMmfrReport(samples, 1u);
+    unsigned usbDebug = 0;
+    PE_parse_boot_argn("qcom-usb-debug", &usbDebug, sizeof(usbDebug));
+    if (usbDebug) {
+        IOSleep(25000);
+        printCpuMmfrReport(samples, 2u);
+        IOSleep(40000);
+        printCpuMmfrReport(samples, 3u);
+    }
+    thread_terminate(current_thread());
+}
 }
 
 extern "C" size_t sheng_cpufreq_snapshot_text(char *out, size_t capacity) {
@@ -1267,5 +1349,9 @@ extern "C" void sheng_cpufreq_probe(void) {
     if (mode >= 4) {
         thread_t thread = nullptr;
         if (kernel_thread_start(governorThread, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
+    }
+    {
+        thread_t probe = nullptr;
+        if (kernel_thread_start(fuxiTgran16ProbeThread, nullptr, &probe) == KERN_SUCCESS) thread_deallocate(probe);
     }
 }
