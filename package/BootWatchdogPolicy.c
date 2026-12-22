@@ -22,7 +22,7 @@ static const char lite_jobs[] =
  "com.apple.findmy.findmybeaconingd,com.apple.financed,com.apple.softwareupdateservicesd,"
  "com.apple.ndoagent,com.apple.biomesyncd,com.apple.email.maild,com.apple.eyereliefd,"
  "com.apple.fairplayd.A2,com.apple.passd,com.apple.mobile.obliteration,com.apple.coreduetd,"
- "com.apple.PerfPowerServices,com.apple.PerfPowerServicesExtended,com.apple.perfpowermetricd,com.apple.siriinferenced,"
+ "com.apple.perfpowermetricd,com.apple.siriinferenced,"
  "com.apple.siriknowledged,com.apple.modelcatalogd,"
  "com.apple.coresymbolicationd,com.apple.fairplayd.H2,com.apple.aonsensed,"
  "com.apple.filesystems.fskitd,com.apple.pfd,com.apple.nearbyd,com.apple.mobile.backupd,"
