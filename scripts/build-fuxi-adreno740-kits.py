@@ -121,12 +121,12 @@ zap_path = resolve_fw([
     ROOT / '.cache/firmware/fuxi-gpu/a740_zap.mbn',
 ])
 gmu_path = resolve_fw([
-    *(d / 'gmu_gen70200.bin' for d in fuxi_fw_dirs),
     sheng_gpu / 'qcom/gmu_gen70200.bin',
+    *(d / 'gmu_gen70200.bin' for d in fuxi_fw_dirs),
 ])
 sqe_path = resolve_fw([
-    *(d / 'a740_sqe.fw' for d in fuxi_fw_dirs),
     sheng_gpu / 'qcom/a740_sqe.fw',
+    *(d / 'a740_sqe.fw' for d in fuxi_fw_dirs),
 ])
 
 embedded = [
