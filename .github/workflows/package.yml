@@ -434,7 +434,7 @@ jobs:
           if [ -d "../$WORK_DIR/tree/build/mesa-tu-ios27" ] && [ ! -f "../$WORK_DIR/tree/build/mesa-tu-ios27.cross" ]; then
             rm -rf "../$WORK_DIR/tree/build/mesa-tu-ios27"
           fi
-          rm -f "../$WORK_DIR/tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837"*
+          rm -rf "../$WORK_DIR/tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837"*
           args=(
             --os "$OS_PROFILE"
             --page-size 16k
