@@ -57,7 +57,7 @@ char PE_builtin_boot_args[] =
     "disable-jobs=com.apple.ReportMemoryException "
     "vmm-hide=adid,fairplayd,fairplaydeviceidentityd,akd,corebrightnessd,apsd,"
     "identityservicesd,imagent,AirPlayXPCHelper,AirPlayUIAgent,sharingd,rapportd,"
-    "ControlCenter,wifip2pd,Weather,WeatherWidget";
+    "ControlCenter,wifip2pd,Weather,WeatherWidget,backboardd";
 
 static char policy[6144], jobs[256], enable_jobs[256];
 volatile int sheng_watchdog_policy_status = -1;

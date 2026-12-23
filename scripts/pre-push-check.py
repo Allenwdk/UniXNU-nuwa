@@ -111,6 +111,26 @@ def check_configs():
     if profile.get('adt', {}).get('product', {}).get('haptics', {}).get('u32', {}).get('closed-loop') != 1:
         raise CheckFailure('profile.toml must set [adt.product.haptics.u32] closed-loop = 1')
 
+    # Guard against silent PE_builtin_boot_args / no-lc / vmm-hide / UBWC regressions.
+    bringup = (DEVICE / 'patches/xnu/fuxi-ios27-bringup.patch').read_text()
+    if 'diff --git a/pexpert/gen/bootargs.c b/pexpert/gen/bootargs.c' not in bringup or 'PE_builtin_boot_args' not in bringup:
+        raise CheckFailure('fuxi-ios27-bringup.patch must wire PE_builtin_boot_args in pexpert/gen/bootargs.c')
+    if 'hw.unixnu_dpu_ubwc_scanout' not in bringup:
+        raise CheckFailure('fuxi-ios27-bringup.patch must allow read-only hw.unixnu_dpu_ubwc_scanout sysctl')
+    series_text = (DEVICE / 'patches/xnu/series').read_text()
+    if 'fuxi-owner-skip-launch-constraints.patch' not in series_text:
+        raise CheckFailure('patches/xnu/series must include fuxi-owner-skip-launch-constraints.patch')
+    watchdog_policy = (DEVICE / 'package/BootWatchdogPolicy.c').read_text()
+    joined_policy = re.sub(r'"\s*"', '', watchdog_policy)
+    vm_match = re.search(r'vmm-hide=([A-Za-z0-9_,.-]+)', joined_policy)
+    if not vm_match or 'backboardd' not in vm_match.group(1).split(','):
+        raise CheckFailure('BootWatchdogPolicy.c vmm-hide must include backboardd (forces BGRA direct scanout)')
+    if len(vm_match.group(1)) > 255:
+        raise CheckFailure(f'BootWatchdogPolicy.c vmm-hide list exceeds 255 bytes: {len(vm_match.group(1))}')
+    diag_export = (DEVICE / 'package/BootDiagExport.c').read_text()
+    if 'unixnu_dpu_ubwc_scanout' not in diag_export:
+        raise CheckFailure('BootDiagExport.c must export hw.unixnu_dpu_ubwc_scanout for NativeMetal UBWC 4.0')
+
     print(f'  OK: kernel_args={len(cmdline)}/1000 B, 16K/4K hybrid, locked 120 Hz, NativeMetal, manifests valid')
 
 
