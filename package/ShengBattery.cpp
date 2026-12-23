@@ -388,7 +388,7 @@ class AppleSmartBattery : public IOPMPowerSource {
                     in.usb_mc = lastBoardTherms.usb_mc;
                     in.usb_valid = 1u;
                 }
-                if (lastBoardTherms.valid_mask & SHENG_ADC5_BIT_WLS) {
+                if (lastBoardTherms.valid_mask & FUXI_ADC5_BIT_WLS) {
                     in.wls_mc = lastBoardTherms.wls_mc;
                     in.wls_valid = 1u;
                 }

@@ -289,7 +289,11 @@ int cs35I2cXfer(void *, uint8_t addr, const uint8_t *tx, uint32_t txLen, uint8_t
         for (unsigned i = 0; i < 1000; ++i) {
             const int r = geni_i2c_poll(&g);
             if (r == GeniDone) {
-                if (rx && rxLen) memcpy(rx, g.rx, rxLen);
+                if (rx && rxLen) {
+                    for (uint32_t b = 0; b < rxLen && b < 4u; ++b) {
+                        rx[b] = static_cast<uint8_t>((g.rx >> (b * 8u)) & 0xffu);
+                    }
+                }
                 return 0;
             }
             if (r == GeniFailed) {

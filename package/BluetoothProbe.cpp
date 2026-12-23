@@ -525,6 +525,7 @@ struct proc;
 extern "C" {
 void proc_iterate(unsigned,int (*)(struct proc *,void *),void *,int (*)(struct proc *,void *),void *);
 int proc_pid(struct proc *);
+const char *proc_best_name(struct proc *);
 }
 int processSeen(struct proc *process,void *found) {
     static const char *const names[]={"bluetoothd","BlueTool"};

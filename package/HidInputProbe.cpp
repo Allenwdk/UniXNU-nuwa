@@ -58,6 +58,9 @@ typedef void (*QcomQshQrtrServerNotify)(void *context);
 QcomQshQrtrPort *qcom_qsh_qrtr_open_client(QcomQshQrtrReceive receive, void *context) {
     return reinterpret_cast<QcomQshQrtrPort *>(sheng_qrtr_open_client(receive, context));
 }
+uint32_t qcom_qsh_qrtr_port_number(const QcomQshQrtrPort *port) {
+    return sheng_qrtr_port_number(reinterpret_cast<const ShengQrtrPort *>(port));
+}
 int qcom_qsh_qrtr_send(QcomQshQrtrPort *port, uint32_t node, uint32_t dst_port, const void *data, uint32_t length) {
     return sheng_qrtr_send(reinterpret_cast<ShengQrtrPort *>(port), node, dst_port, data, length);
 }
