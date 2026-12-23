@@ -21,3 +21,15 @@ boot_log_tick(unsigned now)
 {
 	(void)now;
 }
+
+void
+boot_log_startup_result(const char *stage, int result)
+{
+	(void)stage;
+	(void)result;
+}
+
+void
+boot_log_flush_now(void)
+{
+}

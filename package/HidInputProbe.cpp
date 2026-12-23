@@ -70,6 +70,9 @@ int qcom_qsh_qrtr_find_service(uint32_t service, uint32_t *node, uint32_t *port,
 int qcom_qsh_qrtr_watch(QcomQshQrtrServerNotify notify, void *context) {
     return sheng_qrtr_watch(notify, context);
 }
+void sheng_touch_charger_changed(int online) {
+    (void)online;
+}
 }
 
 extern "C" {

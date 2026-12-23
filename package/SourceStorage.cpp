@@ -17,6 +17,7 @@
 #include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/storage/IOBlockStorageDevice.h>
 #include <libkern/OSKextLib.h>
+#include <libkern/libkern.h>
 #include <libkern/c++/OSBoolean.h>
 #include <libkern/c++/OSDictionary.h>
 #include <libkern/c++/OSIterator.h>
@@ -38,7 +39,11 @@ extern "C" bool native_source_root_policies_load(void);
 
 extern "C" volatile uint32_t native_ufs_root_step;
 extern "C" const char *volatile native_ufs_root_failure;
-extern "C" int native_ufs_root_diagnostics(char *buffer, size_t capacity, const char *reason);
+extern "C" int native_ufs_root_diagnostics(char *buffer, size_t capacity, const char *reason) {
+	if (!buffer || !capacity) return 0;
+	return snprintf(buffer, capacity, "step=%u reason=%s",
+	    (unsigned)native_ufs_root_step, reason ? reason : "unknown");
+}
 
 // Strong (non-weak) definitions: on arm64e -fixup_chains static kernel links, a
 // non-hidden weak definition (N_WEAK_DEF) referenced via an authenticated pointer

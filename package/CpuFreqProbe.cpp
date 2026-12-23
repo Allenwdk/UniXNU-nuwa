@@ -72,6 +72,8 @@ volatile uint32_t native_cpufreq_ramp[9];
 struct native_cpufreq_rec {uint64_t abs; uint16_t vote_mhz[3], state_mhz[3], busy_pm[3]; uint16_t flags; uint32_t reserved;};
 struct native_cpufreq_rec *native_cpufreq_ring;
 volatile uint32_t native_cpufreq_count;
+volatile uint32_t sheng_bright_save = 0u;
+void sheng_cpufreq_sleep_quiesce(void) {}
 extern volatile uint32_t native_adreno_method_stats[22][4];
 uint32_t native_adreno_submit_count(void);
 extern volatile uint32_t native_hid_input_events[8];

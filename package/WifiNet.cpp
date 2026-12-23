@@ -2334,3 +2334,6 @@ extern "C" void fuxi_wifi_display_power(bool on) {
   }
   if (sheng_wifi_awdl_radio_power) sheng_wifi_awdl_radio_power(on ? 1 : 0);
 }
+extern "C" void sheng_wifi_sleep_radio(int sleeping) {
+  fuxi_wifi_display_power(!sleeping);
+}

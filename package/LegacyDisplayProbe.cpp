@@ -144,6 +144,14 @@ volatile int native_legacy_unit_scale_status = -1;
 volatile uint32_t native_legacy_unit_scale_calls, native_legacy_chosen_scale, native_legacy_chosen_rotation;
 volatile uint32_t native_legacy_pm_stage, native_legacy_pm_calls, native_legacy_pm_callbacks, native_legacy_pm_ordinal;
 volatile uint32_t native_legacy_panel_off;
+volatile uint32_t native_external_display_active;
+extern "C" void sheng_wait_display_ready(uint32_t timeout_ms) {
+    uint32_t waited = 0u;
+    while (waited < timeout_ms && __atomic_load_n(&native_legacy_stage, __ATOMIC_ACQUIRE) < 4) {
+        IOSleep(10);
+        waited += 10u;
+    }
+}
 volatile int native_legacy_pm_status = -1;
 volatile uint32_t native_legacy_swap_validation_calls, native_legacy_swap_validation_result, native_legacy_swap_validation_reason;
 volatile uint64_t native_legacy_swap_request, native_legacy_swap_surface;

@@ -521,6 +521,7 @@ extern "C" void sheng_bt_set_awdl_coex(int active) {
     __atomic_store_n(&bt.awdl_coex_want, active ? 1u : 0u, __ATOMIC_RELEASE);
     if (__atomic_load_n(&bt.started, __ATOMIC_ACQUIRE)) wake(nullptr);
 }
+extern "C" void sheng_bt_sleep_quiesce(void) {}
 struct proc;
 extern "C" {
 void proc_iterate(unsigned,int (*)(struct proc *,void *),void *,int (*)(struct proc *,void *),void *);
