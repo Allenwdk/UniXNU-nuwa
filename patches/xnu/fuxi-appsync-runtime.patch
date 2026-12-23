@@ -1,16 +1,19 @@
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -8602,5 +8602,9 @@
+@@ -8746,6 +8746,10 @@
+ 	if (path) {
+ 		kfree_data(path, 256);
+ 	}
  }
- volatile int native_audio_hal_stage = -1;
- volatile int native_audio_hal_status = -1;
 +volatile int native_appsync_lib_stage = -1;
 +volatile int native_appsync_lib_status = -1;
 +volatile int native_appsync_sb_stage = -1;
 +volatile int native_appsync_sb_status = -1;
  static void
  native_gpu_addon_prepare(proc_t p, user_addr_t scratch)
-@@ -8742,6 +8746,46 @@
+@@ -8806,8 +8810,48 @@
+ 			native_gpu_addon_mount(p, scratch, 0x600, bt_bin_source, sizeof(bt_bin_source),
+ 			    bt_bin_point, sizeof(bt_bin_point), "/usr/sbin/notifyd", "/usr/sbin/QcaBluetooth.runtime", &bt_bin_stage, &bt_bin_status);
  		}
  		printf("[bluetooth-runtime] library=%d/%d executables=%d/%d\n", bt_lib_stage, bt_lib_status, bt_bin_stage, bt_bin_status);
  	}

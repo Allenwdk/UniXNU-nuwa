@@ -14,6 +14,7 @@
 #include <libkern/c++/OSUnserialize.h>
 #include <libkern/c++/OSSerialize.h>
 #include <IOKit/IOCatalogue.h>
+#include "ShengQrtr.h"
 extern "C" uint32_t sns_hid_personalities(uint32_t mask, char *out, uint32_t capacity);
 #include <kern/thread.h>
 #include <pexpert/pexpert.h>
@@ -24,25 +25,49 @@ extern kmod_info_t g_kernel_kmod_info;
 extern "C" void native_hid_static_init(void) __asm__("__GLOBAL__sub_I_NativeHidInput.cpp");
 extern "C" void fuxi_spu_client_static_init(void) __asm__("__GLOBAL__sub_I_FuxiSpuClient.cpp");
 extern "C" void fuxi_hid_buttons_static_init(void) __asm__("__GLOBAL__sub_I_FuxiHidButtons.cpp");
+extern "C" void qcom_qsh_hid_static_init(void) __asm__("__GLOBAL__sub_I_QcomQshHidService.cpp");
 extern "C" IOService *native_hid_input_allocate(void);
 extern "C" IOService *native_hid_touch_allocate(void);
-extern "C" IOService *native_hid_sensor_allocate(int kind);
+extern "C" IOService *qcom_qsh_sensor_device_allocate(int kind);
+extern "C" IOService *qcom_qsh_als_hid_allocate(void);
+extern "C" void qcom_qsh_stamp_proximity_driver(IOService *proxDevice);
 extern "C" IOService *fuxi_hid_buttons_allocate(void);
 extern "C" void fuxi_buttons_probe(void);
 extern "C" void fuxi_sleep_probe(void);   // FuxiSleep.cpp, ArmCpu platform-sleep=1 wake board hook
 extern "C" void fuxi_haptics_probe(void); // FuxiHapticsProbe.cpp, PM8550B HAP525_HV LRA (default haptics=1; 0 disables)
 extern "C" void fuxi_flash_probe(void);   // FuxiFlashProbe.cpp, PM8550 4-ch MVFLASH LED (default flash=1; 0 disables)
-extern "C" void fuxi_backlight_probe(void);
+extern "C" void qcom_dsi_backlight_probe(void); // QcomDsiBacklight.cpp, Samsung E6 locked 120 Hz + DCS brightness
 extern "C" void sheng_wifi_probe(void);   // WifiProbe.cpp, boot-arg wifi=N (own thread)
 extern "C" void sheng_bluetooth_probe(void); // BluetoothProbe.cpp, boot-arg bluetooth=1 (own thread)
 extern "C" void sheng_adsp_probe(void);   // AdspProbe.cpp, boot-arg adsp=1 (survey) / adsp=2 (DSP + GLINK)
 extern "C" void fuxi_sensors_start(void); // fuxi_sensors.c, SM8550 ADSP/SSC QSH sensors + FastRPC file service
 extern "C" void sheng_battery_probe(void); // BatteryProbe.cpp, boot-arg battery=1 or adsp=2
-extern "C" void sheng_audio_probe(void);  // AudioProbe.cpp, default audio=1 (silent serve; audio=0 disables)
-extern "C" void fuxi_camera_probe(void);  // FuxiCameraProbe.cpp, default camera=1 (AppleCamera IOService; camera=0 disables)
+extern "C" void sheng_audio_probe(void);  // AudioProbe.cpp, pure-kernel NativeIOA2Audio + QcomCs35l41Audio
+extern "C" void fuxi_camera_probe(void);  // CameraProbe.cpp, pure-kernel FuxiCamera + FuxiVirtualUvc
 extern "C" void fuxi_usb_probe(void);     // UsbProbe.cpp, boot-arg usb=1 (native AppleUSBXDCI device stack)
+extern "C" void fuxi_modem_probe(void);   // ModemProbe.cpp, boot-arg modem=1 (SDX70 baseband + GNSS LOC)
 extern "C" void fuxi_cpufreq_wake(void);  // CpuFreqProbe.cpp: wake governor out of idlePoll immediately on input
 extern "C" void fuxi_gpu_dcvs_wake(void); // GpuPowerProbe.cpp: wake GPU DCVS out of idlePoll immediately on touch
+
+// Pure-kernel QRTR bridge exported for drivers/QcomQshSensors/fuxi_sensors.c.
+extern "C" {
+typedef struct QcomQshQrtrPort QcomQshQrtrPort;
+typedef void (*QcomQshQrtrReceive)(void *context, uint32_t node, uint32_t from_port, const uint8_t *data, uint32_t length);
+typedef void (*QcomQshQrtrServerNotify)(void *context);
+
+QcomQshQrtrPort *qcom_qsh_qrtr_open_client(QcomQshQrtrReceive receive, void *context) {
+    return reinterpret_cast<QcomQshQrtrPort *>(sheng_qrtr_open_client(receive, context));
+}
+int qcom_qsh_qrtr_send(QcomQshQrtrPort *port, uint32_t node, uint32_t dst_port, const void *data, uint32_t length) {
+    return sheng_qrtr_send(reinterpret_cast<ShengQrtrPort *>(port), node, dst_port, data, length);
+}
+int qcom_qsh_qrtr_find_service(uint32_t service, uint32_t *node, uint32_t *port, uint32_t *instance, uint32_t *generation) {
+    return sheng_qrtr_find_service(service, node, port, instance, generation);
+}
+int qcom_qsh_qrtr_watch(QcomQshQrtrServerNotify notify, void *context) {
+    return sheng_qrtr_watch(notify, context);
+}
+}
 
 extern "C" {
 extern kern_return_t OSKextLoadKextWithIdentifier(const char *);
@@ -204,15 +229,16 @@ void native_hid_input_probe(void) {
     fuxi_sleep_probe();    // SM8550 ArmCpu platform-sleep=1 board wake sources (buttons + touch), see FuxiSleep.cpp
     fuxi_haptics_probe();  // PM8550B HAP525_HV LRA haptics (default haptics=1; 0 disables), see FuxiHapticsProbe.cpp
     fuxi_flash_probe();    // PM8550 4-ch MVFLASH rear flashlight/torch (default flash=1; 0 disables), see FuxiFlashProbe.cpp
-    fuxi_backlight_probe();  // DSI DCS panel brightness service (backlight=1), see FuxiBacklight.cpp
+    qcom_dsi_backlight_probe(); // QcomDsiDcsDisplay locked 120 Hz + DCS brightness (backlight=1)
     sheng_wifi_probe();
     sheng_bluetooth_probe(); // WCN7850 GENI UART14 + QcaBluetooth + UART.SK (boot-arg bluetooth=1), see BluetoothProbe.cpp
     sheng_adsp_probe();      // SM8550 ADSP survey (default adsp=1) or DSP+GLINK (adsp=2), see AdspProbe.cpp
     fuxi_sensors_start();    // SM8550 ADSP/SSC QSH sensors (accel, gyro, mag, prox, orient, ALS, compass)
     sheng_battery_probe();   // IOPMPowerSource over PMIC GLINK (adsp=2 or battery=1), see BatteryProbe.cpp
-    sheng_audio_probe();     // Dual CS35L41 + AudioReach + ShengAudio service (default audio=1; audio=0 disables), see AudioProbe.cpp
-    fuxi_camera_probe();     // Native AppleCamera IOService for ISP.mediacapture HAL (default camera=1; camera=0 disables)
+    sheng_audio_probe();     // Pure-kernel NativeIOA2Audio + QcomCs35l41Audio + QcomPmicHaptics, see AudioProbe.cpp
+    fuxi_camera_probe();     // Pure-kernel FuxiCamera + FuxiVirtualUvc (cam=1), see CameraProbe.cpp
     fuxi_usb_probe();        // SM8550 DWC3 + AppleUSBXDCI native USB device stack (boot-arg usb=1), see UsbProbe.cpp
+    fuxi_modem_probe();      // SDX70 baseband + GNSS LOC (boot-arg modem=1), see ModemProbe.cpp
     native_hid_load_status = OSKextLoadKextWithIdentifier("com.apple.iokit.IOHIDFamily");
     if (!native_hid_load_status)
         native_hid_matching_load_status = OSKext::loadKextWithIdentifier("com.apple.iokit.IOHIDEventDriver",
@@ -256,6 +282,8 @@ void native_hid_input_probe(void) {
             if (handle) {
                 native_hid_static_init();
                 fuxi_spu_client_static_init();
+                const bool qshReady = native_hid_class_sizes[2] == 0xc8;
+                if (qshReady) qcom_qsh_hid_static_init();
                 native_hid_input_meta_status = OSMetaClass::postModLoad(handle);
                 if (!native_hid_input_meta_status) {
                     IOService *device = native_hid_input_allocate();
@@ -283,41 +311,54 @@ void native_hid_input_probe(void) {
                                             touch->attach(resource) && touch->start(resource);
                         if (!touchStarted && touch) {touch->detach(resource); OSSafeReleaseNULL(touch);}
                     }
-                    // Native Apple SPU-compatible IOKit HID sensor devices (Transport="ADSP", no USB emulation):
-                    // keep proximity (4) and orientation (6, with AppleSPULib 'ashd' UserClient) in-kernel;
-                    // accel (0xff00/3), gyro (0xff00/9), mag (0xff00/0x0a), ALS (0xff00/4), compass (0xff0c/8,4),
-                    // and 6-DoF fusion (0xff0c/5) are published as native virtual SPU HID services by fuxi-sensord
-                    // so CoreMotion/CLIoHidInterface SPU properties (BatchInterval, SensorPropertyReportingState, etc.) succeed.
-                    if (char *xml = (char *)IOMallocData(8192)) {
-                        OSString *err = nullptr;
-                        OSObject *o = sns_hid_personalities(0x50, xml, 8192) ? OSUnserializeXML(xml, &err) : nullptr;
-                        OSArray *a = OSDynamicCast(OSArray, o);
-                        const bool added = a && gIOCatalogue->addDrivers(a, true);
-                        printf("[fuxi-hid] sensor personalities %u added %d %s\n",
-                               a ? a->getCount() : 0, added, err ? err->getCStringNoCopy() : "");
-                        OSSafeReleaseNULL(o);
-                        OSSafeReleaseNULL(err);
-                        IOFreeData(xml, 8192);
-                    }
-                    IOService *sensorNodes[5] = {};
-                    unsigned sensorIndex = 0;
-                    static const int kSensorKinds[] = {4, 6};
-                    unsigned sensorsUp = 0;
-                    for (int kind : kSensorKinds) {
-                        IOService *s = native_hid_sensor_allocate(kind);
-                        bool ok = s && s->metaCast("IOHIDDevice") && s->init() && s->attach(resource) && s->start(resource);
-                        if (ok) {
-                            sensorsUp |= 1u << kind;
-                            sensorNodes[sensorIndex++] = s;
-                        } else if (s) {
-                            s->detach(resource);
-                            OSSafeReleaseNULL(s);
+                    // 100% pure-kernel QSH sensor services (zero userspace sensor daemon):
+                    // Accel (0), Gyro (1), Mag (2), Proximity (4), Orientation (6), DeviceMotion/Compass (7)
+                    // as QcomQshSensorDevice (IOHIDDevice), plus ALS (3) as QcomQshAlsHidService (IOHIDEventService).
+                    if (qshReady) {
+                        if (char *xml = (char *)IOMallocData(16384)) {
+                            OSString *err = nullptr;
+                            OSObject *o = sns_hid_personalities(0xd7u, xml, 16384) ? OSUnserializeXML(xml, &err) : nullptr;
+                            OSArray *a = OSDynamicCast(OSArray, o);
+                            const bool added = a && gIOCatalogue->addDrivers(a, true);
+                            printf("[fuxi-hid] sensor personalities %u added %d %s\n",
+                                   a ? a->getCount() : 0, added, err ? err->getCStringNoCopy() : "");
+                            OSSafeReleaseNULL(o);
+                            OSSafeReleaseNULL(err);
+                            IOFreeData(xml, 16384);
                         }
+                        IOService *sensorNodes[8] = {};
+                        IOService *proxNode = nullptr;
+                        unsigned sensorIndex = 0;
+                        static const int kSensorKinds[] = {0, 1, 2, 4, 6, 7};
+                        unsigned sensorsUp = 0;
+                        for (int kind : kSensorKinds) {
+                            IOService *s = qcom_qsh_sensor_device_allocate(kind);
+                            bool ok = s && s->metaCast("IOHIDDevice") && s->init() && s->attach(resource) && s->start(resource);
+                            if (ok) {
+                                sensorsUp |= 1u << kind;
+                                sensorNodes[sensorIndex++] = s;
+                                if (kind == 4) proxNode = s;
+                            } else if (s) {
+                                s->detach(resource);
+                                OSSafeReleaseNULL(s);
+                            }
+                        }
+                        IOService *platform = IOService::getPlatform();
+                        IOService *als = qcom_qsh_als_hid_allocate();
+                        bool alsOk = als && als->metaCast("IOHIDEventService") && als->init() &&
+                                     platform && als->attach(platform) && als->start(platform);
+                        if (alsOk) {
+                            sensorsUp |= 1u << 3;
+                        } else if (als) {
+                            if (platform) als->detach(platform);
+                            OSSafeReleaseNULL(als);
+                        }
+                        printf("[fuxi-hid] pure-kernel sensor devices %#x (als=%u)\n", sensorsUp, alsOk ? 1u : 0u);
+                        IOSleep(1000);
+                        if (proxNode) qcom_qsh_stamp_proximity_driver(proxNode);
+                        for (unsigned i = 0; i < sensorIndex; ++i)
+                            printf("[fuxi-hid] sensor %u event driver %d\n", i, findEventDriver(sensorNodes[i], 4) != nullptr);
                     }
-                    printf("[fuxi-hid] sensor devices %#x\n", sensorsUp);
-                    IOSleep(1000);
-                    for (unsigned i = 0; i < sensorIndex; ++i)
-                        printf("[fuxi-hid] sensor %u event driver %d\n", i, findEventDriver(sensorNodes[i], 4) != nullptr);
                 }
             }
         }

@@ -22,7 +22,7 @@ def find_ath12k(explicit, unixnu):
         if (p / 'tools/build-supplicant.py').is_file():
             return p
         raise SystemExit(f'Ath12kWifi missing tools/build-supplicant.py: {p}')
-    candidates = [unixnu / 'drivers/Ath12kWifi']
+    candidates = [DEVICE / 'drivers/Ath12kWifi', unixnu / 'drivers/Ath12kWifi']
     feeds = unixnu / 'out/feeds'
     if feeds.is_dir():
         candidates.extend(sorted(feeds.glob('Ath12kWifi-*')))
@@ -33,12 +33,15 @@ def find_ath12k(explicit, unixnu):
 
 
 def main():
+    default_pagesize = int(os.environ.get('UNIXNU_PAGE_SIZE') or '16384')
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output', type=Path)
     parser.add_argument('target', choices=('ios27', 'macos27'))
     parser.add_argument('--unixnu', type=Path, default=DEVICE.parent / 'UniXNU')
     parser.add_argument('--component', type=Path, default=None, help='Path to Ath12kWifi checkout')
     parser.add_argument('--firmware', type=Path, default=DEVICE / '.cache/firmware/wcn7850')
+    parser.add_argument('--pagesize', type=int, default=default_pagesize, choices=(4096, 16384),
+                        help='Code-signature page size in bytes (default: UNIXNU_PAGE_SIZE or 16384)')
     args = parser.parse_args()
 
     out = args.output.resolve()
@@ -107,7 +110,7 @@ def main():
     entitlements = out / 'entitlements.plist'
     entitlements.write_bytes(plistlib.dumps({} if macos else {'com.apple.private.security.no-container': True}))
     subprocess.run([
-        'codesign', '--force', '--sign', '-', '--pagesize', '4096',
+        'codesign', '--force', '--sign', '-', '--pagesize', str(args.pagesize),
         '--identifier', 'org.unixnu.wifi.supplicant',
         '--entitlements', str(entitlements), str(binary),
     ], check=True)
@@ -160,7 +163,7 @@ def main():
             'com.apple.private.logging.stream': True,
         }))
         subprocess.run([
-            'codesign', '--force', '--sign', '-', '--pagesize', '4096',
+            'codesign', '--force', '--sign', '-', '--pagesize', str(args.pagesize),
             '--identifier', 'org.unixnu.fuxi.logdump',
             '--entitlements', str(logdump_ent), str(logdump_bin),
         ], check=True)
@@ -174,52 +177,6 @@ def main():
             'UserName': 'root',
         }
         (out / 'daemons/org.unixnu.fuxi.logdump.plist').write_bytes(plistlib.dumps(logdump_job))
-
-    if not macos and (DEVICE / 'package/fuxi-sensord.m').is_file():
-        sdk = subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip()
-        sensord_bin = out / 'bin/fuxi-sensord'
-        subprocess.run([
-            'xcrun', 'clang',
-            '-target', 'arm64e-apple-ios27.0',
-            '-isysroot', sdk,
-            '-O2', '-g0', '-fobjc-arc',
-            '-DFUXI_SENSORD_STANDALONE=1',
-            '-I', str(DEVICE / 'package'),
-            '-framework', 'Foundation',
-            '-framework', 'IOKit',
-            str(DEVICE / 'package/fuxi-sensord.m'),
-            str(DEVICE / 'package/SensorsCompass.c'),
-            str(DEVICE / 'package/SensorsFixed.c'),
-            '-o', str(sensord_bin),
-        ], check=True)
-        sensord_bin.chmod(0o755)
-        sensord_ent = out / 'sensord-entitlements.plist'
-        sensord_ent.write_bytes(plistlib.dumps({
-            'com.apple.private.security.no-container': True,
-            'platform-application': True,
-            'com.apple.private.hid.client.event-dispatch': True,
-            'com.apple.private.hid.client.event-monitor': True,
-            'com.apple.private.hid.client.service-protected': True,
-            'com.apple.private.hid.client.admin': True,
-            'com.apple.locationd.simulation': True,
-            'com.apple.security.iokit-user-client-class': ['FuxiSpuClient'],
-        }))
-        subprocess.run([
-            'codesign', '--force', '--sign', '-', '--pagesize', '4096',
-            '--identifier', 'org.unixnu.fuxi.sensord',
-            '--entitlements', str(sensord_ent), str(sensord_bin),
-        ], check=True)
-        subprocess.run(['codesign', '--verify', '--strict', str(sensord_bin)], check=True)
-        sensord_job = {
-            'Label': 'org.unixnu.fuxi.sensord',
-            'ProgramArguments': ['/usr/libexec/fuxi-sensord'],
-            'RunAtLoad': True,
-            'KeepAlive': True,
-            'ThrottleInterval': 3,
-            'UserName': 'root',
-            'ProcessType': 'Interactive',
-        }
-        (out / 'daemons/org.unixnu.fuxi.sensord.plist').write_bytes(plistlib.dumps(sensord_job))
 
     files = [
         path for name in ('bin', 'etc/wifi', 'daemons', 'firmware')

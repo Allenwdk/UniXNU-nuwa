@@ -885,6 +885,7 @@
   "__ZN17IOHIDEventServiceC2EPK11OSMetaClass": "0xfffffe000a0d88a0",
   "__ZN17IOHIDEventServiceD2Ev": "0xfffffe000a0d8910",
   "__ZN17IOHIDEventService10gMetaClassE": "0xfffffe000b978da0",
-  "__ZTV17IOHIDEventService": "0xfffffe00083197d0"
+  "__ZTV17IOHIDEventService": "0xfffffe00083197d0",
+  "__ZN10IOHIDEvent23ambientLightSensorEventEyjjjjjj": "0xfffffe000a0e53d8"
  }
 }

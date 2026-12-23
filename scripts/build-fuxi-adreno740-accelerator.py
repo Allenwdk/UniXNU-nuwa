@@ -139,7 +139,6 @@ run(['xcrun', 'ar', 'rcs', native, late, *binding_objects])
 (OUT / 'build-report.json').write_text(json.dumps(dict(
     source_sha256={
         str(source.relative_to(ROOT)): sha(source),
-        'OriginalAcceleratorABI.h': sha(source.resolve().parent.parent / 'AdrenoMetal/OriginalAcceleratorABI.h'),
     },
     archive_sha256=sha(archive),
     original_abi_sha256=sha(plan_path),

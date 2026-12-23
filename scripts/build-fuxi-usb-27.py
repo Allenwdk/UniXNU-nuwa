@@ -262,28 +262,28 @@ def stage_qcom_dwc3(src_dir, dst_dir):
     )
     (dst_dir / 'QcomEusb2Phy.h').write_text(phy_src)
 
-    # 1b. Stage QcomUcsi.h with Kerfand's MiPPS UCSI 1.2/2.0 state machine + UCSI_CANCEL timeout recovery.
-    ucsi_dst = dst_dir / 'QcomUcsi.h'
-    shutil.copyfile(src_dir / 'QcomUcsi.h', ucsi_dst)
-    ucsi_patch = DEVICE / 'patches/drivers/qcom-ucsi-mipps.patch'
-    require(ucsi_patch.is_file(), f'missing {ucsi_patch}')
-    subprocess.run(['patch', '-p1', '--batch', '--forward', '-i', str(ucsi_patch)], cwd=dst_dir, check=True)
+    # 1b. Stage QcomUcsi.h verbatim (upstream UniXNU/QcomDwc3 already includes UCSI 1.2/2.0 & timeout recovery).
+    shutil.copyfile(src_dir / 'QcomUcsi.h', dst_dir / 'QcomUcsi.h')
 
     # 2. Stage QcomDwc3.cpp:
     #    - Skip superSpeedInit() & followOrientation() (Xiaomi 13 is USB 2.0 only with no PS5169 retimer).
-    #    - Guard QcomDwc3Xhci / Host role under FUXI_USB_DEVICE_ONLY so Step 2 needs only +4 Device-mode kexts.
+    #    - Guard QcomDwc3Xhci / Host role under FUXI_USB_DEVICE_ONLY so Device-mode needs only AppleUSBXDCI.
     cpp_src = (src_dir / 'QcomDwc3.cpp').read_text()
     cpp_src = replace_once(
         cpp_src,
-        'bool superSpeedInit() {\n'
+        'bool superSpeedInit(bool hostMode = false) {\n'
         '    Region tlmm = {};\n'
         '    if (!mapRegion(tlmm, 0xf100000, 0x10000)) return false;\n'
         '    const bool reverse = tlmm.va[(11 * 0x1000 + 4) / 4] & 1u;                   // orientation-gpios, tlmm 11, active high\n'
         '    native_usb_stats[34] = reverse;\n'
         '    tlmm.map->release();\n'
-        '    return retimerInit(reverse) && qmpInit(reverse);\n'
+        '    if (gPhyMuxLock) IOLockLock(gPhyMuxLock);\n'
+        '    const bool ok = gDpModeActive ? false : (retimerInit(reverse, hostMode) && qmpInit(reverse));\n'
+        '    if (gPhyMuxLock) IOLockUnlock(gPhyMuxLock);\n'
+        '    return ok;\n'
         '}',
-        'bool superSpeedInit() {\n'
+        'bool superSpeedInit(bool hostMode = false) {\n'
+        '    (void)hostMode;\n'
         '    // Xiaomi 13 (fuxi) has no PS5169 retimer / SuperSpeed USB3 lane; stay on eUSB2 High-Speed (480 Mbps)\n'
         '    // without touching TLMM GPIO 7/11/28/29 or i2c@a80000.\n'
         '    return false;\n'
@@ -292,17 +292,25 @@ def stage_qcom_dwc3(src_dir, dst_dir):
     )
     cpp_src = replace_once(
         cpp_src,
-        'void followOrientation() {\n'
+        'void followOrientation(bool hostMode) {\n'
         '    Region tlmm = {};\n'
         '    if (!mapRegion(tlmm, 0xf100000, 0x10000)) return;\n'
         '    const uint32_t reverse = tlmm.va[(11 * 0x1000 + 4) / 4] & 1u;\n'
         '    tlmm.map->release();\n'
+        '    if (gUsbSsDisabled || __atomic_load_n(&gDpModeActive, __ATOMIC_ACQUIRE)) return;\n'
         '    if (gSuperSpeed && reverse != native_usb_stats[34]) {\n'
-        '        gSuperSpeed = superSpeedInit();\n'
+        '        gSuperSpeed = superSpeedInit(hostMode);\n'
         '        if (!gSuperSpeed) selectUtmiClock();\n'
+        '    } else if (gSuperSpeed && gRetimerReady) {\n'
+        '        if (gPhyMuxLock) IOLockLock(gPhyMuxLock);\n'
+        '        if (!__atomic_load_n(&gDpModeActive, __ATOMIC_ACQUIRE) && (!gRetimerPowered || gRetimerMode == 0u)) {\n'
+        '            (void)retimerInit(reverse != 0u, hostMode);\n'
+        '        }\n'
+        '        if (gPhyMuxLock) IOLockUnlock(gPhyMuxLock);\n'
         '    }\n'
         '}',
-        'void followOrientation() {\n'
+        'void followOrientation(bool hostMode) {\n'
+        '    (void)hostMode;\n'
         '    // Xiaomi 13 (fuxi) is USB 2.0 only; no orientation GPIO or retimer lane switch.\n'
         '}',
         'fuxi disable followOrientation',
@@ -352,17 +360,23 @@ def stage_qcom_dwc3(src_dir, dst_dir):
         cpp_src,
         '    } else if (role == kRoleHost && gHostNub) {\n'
         '        // A removed PCI controller\'s path: the family stops its devices and the controller.\n'
+        '        __atomic_store_n(&gHostRoleActive, false, __ATOMIC_RELEASE);\n'
         '        gHostNub->terminate(kIOServiceSynchronous);\n'
+        '        gHostNub->PMstop();\n'
         '        gHostNub->release();\n'
         '        gHostNub = nullptr; gHost = nullptr;\n'
+        '        gHostPortsSeen = 0; gHostHubsSeen = 0; gHostDevsSeen = 0;\n'
         '        QcomDwc3Nub::route(nullptr);\n'
         '    }',
         '#if !defined(FUXI_USB_DEVICE_ONLY)\n'
         '    } else if (role == kRoleHost && gHostNub) {\n'
         '        // A removed PCI controller\'s path: the family stops its devices and the controller.\n'
+        '        __atomic_store_n(&gHostRoleActive, false, __ATOMIC_RELEASE);\n'
         '        gHostNub->terminate(kIOServiceSynchronous);\n'
+        '        gHostNub->PMstop();\n'
         '        gHostNub->release();\n'
         '        gHostNub = nullptr; gHost = nullptr;\n'
+        '        gHostPortsSeen = 0; gHostHubsSeen = 0; gHostDevsSeen = 0;\n'
         '        QcomDwc3Nub::route(nullptr);\n'
         '    }\n'
         '#else\n'
@@ -372,17 +386,17 @@ def stage_qcom_dwc3(src_dir, dst_dir):
     )
     cpp_src = replace_once(
         cpp_src,
-        'void enterHost() {',
-        '#if !defined(FUXI_USB_DEVICE_ONLY)\nvoid enterHost() {',
-        'guard enterHost start',
+        'static void ensureHostTreePower(QcomDwc3Xhci *host) {',
+        '#if !defined(FUXI_USB_DEVICE_ONLY)\nstatic void ensureHostTreePower(QcomDwc3Xhci *host) {',
+        'guard ensureHostTreePower + enterHost start',
     )
     cpp_src = replace_once(
         cpp_src,
         '    if (done) gHostNub = nub;\n'
-        '    else if (nub) {QcomDwc3Nub::route(nullptr); nub->terminate(kIOServiceSynchronous); nub->release();}\n'
+        '    else if (nub) {QcomDwc3Nub::route(nullptr); nub->terminate(kIOServiceSynchronous); nub->PMstop(); nub->release();}\n'
         '}',
         '    if (done) gHostNub = nub;\n'
-        '    else if (nub) {QcomDwc3Nub::route(nullptr); nub->terminate(kIOServiceSynchronous); nub->release();}\n'
+        '    else if (nub) {QcomDwc3Nub::route(nullptr); nub->terminate(kIOServiceSynchronous); nub->PMstop(); nub->release();}\n'
         '}\n#else\nvoid enterHost() {}\n#endif',
         'guard enterHost end',
     )
@@ -401,12 +415,6 @@ def stage_qcom_dwc3(src_dir, dst_dir):
         '    OSSafeReleaseNULL(devices); OSSafeReleaseNULL(match);\n'
         '}\n#else\nvoid hostStats() {}\n#endif',
         'guard hostStats end',
-    )
-    cpp_src = replace_once(
-        cpp_src,
-        '    if (!gUcsi.status_valid || gUcsi.state == kUcsiFailed) return false;',
-        '    if (!gUcsi.status_valid || !gUcsi.ready || gUcsi.state == kUcsiFailed) return false;',
-        'gate qcom_ucsi_connection on gUcsi.ready',
     )
     (dst_dir / 'QcomDwc3.cpp').write_text(cpp_src)
     return dst_dir / 'QcomDwc3.cpp'
@@ -521,8 +529,15 @@ def main():
     args = parser.parse_args()
 
     abi = json.loads(XDCI_ABI_PATH.read_text())
-    dwc3_dir = (args.qcom_dwc3 or (ROOT / 'refer/QcomDwc3')).resolve()
-    require((dwc3_dir / 'QcomDwc3.cpp').is_file(), f'missing {dwc3_dir}/QcomDwc3.cpp; run "unixnu fetch"')
+    if args.qcom_dwc3 is not None:
+        dwc3_dir = args.qcom_dwc3.resolve()
+    elif (DEVICE / 'drivers/QcomDwc3/QcomDwc3.cpp').is_file():
+        dwc3_dir = (DEVICE / 'drivers/QcomDwc3').resolve()
+    elif (ROOT / 'drivers/QcomDwc3/QcomDwc3.cpp').is_file():
+        dwc3_dir = (ROOT / 'drivers/QcomDwc3').resolve()
+    else:
+        dwc3_dir = (ROOT / 'refer/QcomDwc3').resolve()
+    require((dwc3_dir / 'QcomDwc3.cpp').is_file(), f'missing {dwc3_dir}/QcomDwc3.cpp; initialize drivers/QcomDwc3 submodule')
     require((dwc3_dir / 'QcomEusb2Phy.h').is_file(), f'missing {dwc3_dir}/QcomEusb2Phy.h')
     require((dwc3_dir / 'QcomUcsi.h').is_file(), f'missing {dwc3_dir}/QcomUcsi.h')
 

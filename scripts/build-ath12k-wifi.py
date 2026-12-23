@@ -4,6 +4,7 @@ Prints one line "OBJ <path>" per object. The module fetches its pinned public so
 import hashlib, json, shlex, shutil, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+sys.path.insert(0, str(Path.cwd().resolve() / 'scripts'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from kernel_target import TRIPLE
 

@@ -20,11 +20,11 @@ def find_qca_bluetooth(explicit, unixnu):
     candidates = []
     if os.environ.get('QCA_BLUETOOTH_DIR'):
         candidates.append(Path(os.environ['QCA_BLUETOOTH_DIR']))
+    candidates.append(DEVICE / 'drivers/QcaBluetooth')
     candidates.append(unixnu / 'drivers/QcaBluetooth')
     feeds = unixnu / 'out/feeds'
     if feeds.is_dir():
         candidates.extend(sorted(feeds.glob('QcaBluetooth-*')))
-    candidates.append(DEVICE / 'drivers/QcaBluetooth')
     for c in candidates:
         if (c / 'include/qbt.h').is_file():
             return c.resolve()
@@ -32,6 +32,7 @@ def find_qca_bluetooth(explicit, unixnu):
 
 
 def main():
+    default_pagesize = int(os.environ.get('UNIXNU_PAGE_SIZE') or '16384')
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output', type=Path)
     parser.add_argument('target', choices=('ios27', 'macos27'))
@@ -40,6 +41,8 @@ def main():
     parser.add_argument('--bluetoothd', type=Path, default=None, help='Direct path to original usr/sbin/bluetoothd')
     parser.add_argument('--component', type=Path, default=None, help='Path to resolved QcaBluetooth checkout')
     parser.add_argument('--firmware-source', type=Path, default=DEVICE / '.cache/firmware/qca')
+    parser.add_argument('--pagesize', type=int, default=default_pagesize, choices=(4096, 16384),
+                        help='Code-signature page size in bytes (default: UNIXNU_PAGE_SIZE or 16384)')
     args = parser.parse_args()
 
     out = args.output.resolve()
@@ -65,7 +68,7 @@ def main():
     userland = out / 'userland'
     subprocess.run(
         [sys.executable, str(component / 'tools/build-userland.py'), str(userland),
-         '--bluetoothd', str(bluetoothd), '--os', args.target],
+         '--bluetoothd', str(bluetoothd), '--os', args.target, '--pagesize', str(args.pagesize)],
         check=True,
     )
     subprocess.run(

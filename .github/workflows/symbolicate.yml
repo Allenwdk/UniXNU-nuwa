@@ -26,7 +26,7 @@ jobs:
           path: UniXNU-fuxi
       - uses: actions/checkout@v4
         with:
-          repository: Mrioosts/UniXNU
+          repository: UniXNU/UniXNU
           path: UniXNU
       - name: tools
         run: |

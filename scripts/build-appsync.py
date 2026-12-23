@@ -10,6 +10,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import os
 import plistlib
 import re
 import shutil
@@ -62,12 +63,12 @@ def entitlements(path):
     return plistlib.loads(value.encode()) if value.strip() else {}
 
 
-def sign(path, identifier=None, entitlement_file=None):
+def sign(path, identifier=None, entitlement_file=None, pagesize=16384):
     options = (['--identifier', identifier] if identifier
                else ['--preserve-metadata=identifier,entitlements,flags'])
     if entitlement_file:
         options += ['--entitlements', str(entitlement_file)]
-    run('codesign', '--force', '--sign', '-', '--pagesize', '4096',
+    run('codesign', '--force', '--sign', '-', '--pagesize', str(pagesize),
         '--digest-algorithm', 'sha256', *options, path)
     run('codesign', '--verify', '--strict', path)
 
@@ -79,7 +80,7 @@ def load_module(name, path):
     return mod
 
 
-def build(unixnu, os_root, output):
+def build(unixnu, os_root, output, pagesize=16384):
     appsync_root = unixnu / 'scripts/appsync'
     macho_mod = load_module('unixnu_appsync_macho', appsync_root / 'macho.py')
     signer_mod = load_module('unixnu_appsync_signer', appsync_root / 'signer.py')
@@ -116,11 +117,11 @@ def build(unixnu, os_root, output):
             '-Wl,-compatibility_version,3000',
             '-Wl,-current_version,5027.0.69',
             '-o', work / 'lib/UniXNUAppSync.dylib')
-        sign(work / 'lib/UniXNUAppSync.dylib', 'org.unixnu.appsync')
+        sign(work / 'lib/UniXNUAppSync.dylib', 'org.unixnu.appsync', pagesize=pagesize)
 
         # Build static-dependency Procursus ldid library loaded by installd for offline bundle repair.
         signing = signer_mod.build(work / 'lib' / signer_mod.LIBRARY)
-        sign(work / 'lib' / signer_mod.LIBRARY, 'org.unixnu.ldid')
+        sign(work / 'lib' / signer_mod.LIBRARY, 'org.unixnu.ldid', pagesize=pagesize)
         shutil.copytree(Path(signing['cache']) / 'licenses', work / 'libexec/appsync-licenses')
 
         # Build unixnu-appinst CLI helper.
@@ -132,7 +133,7 @@ def build(unixnu, os_root, output):
             'com.apple.private.mobileinstall.allowedSPI': ['Install', 'InstallForLaunchServices'],
             'com.apple.security.exception.mach-lookup.global-name': ['com.apple.mobile.installd'],
         }))
-        sign(work / 'libexec/unixnu-appinst', 'org.unixnu.appinst', entitlement_file)
+        sign(work / 'libexec/unixnu-appinst', 'org.unixnu.appinst', entitlement_file, pagesize=pagesize)
 
         # Copy complete bundles so Info.plist and resource envelopes stay consistent when union-mounted.
         for source, dest in ((HELPER, 'helper'), (SPRINGBOARD, SPRINGBOARD_COPY)):
@@ -149,7 +150,7 @@ def build(unixnu, os_root, output):
             identity = details(original)['identifier']
             target.write_bytes(patched[dest])
             target.chmod(0o755)
-            sign(target)
+            sign(target, pagesize=pagesize)
             if entitlements(target) != before or details(target)['identifier'] != identity:
                 raise ValueError('OS entitlements or identifier changed: ' + source)
             originals[source] = dict(sha256=original_shas[source], entitlements_preserved=True)
@@ -195,12 +196,16 @@ def build(unixnu, os_root, output):
 
 
 def main():
+    default_pagesize = int(os.environ.get('UNIXNU_PAGE_SIZE') or '16384')
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--unixnu', type=Path, required=True, help='Path to the UniXNU checkout')
     parser.add_argument('--os-root', type=Path, required=True, help='Mounted OS image root or cached appsync OS-assets root')
     parser.add_argument('--output', type=Path, required=True, help='Output directory for AppSync addon tree and report.json')
+    parser.add_argument('--pagesize', type=int, default=default_pagesize, choices=(4096, 16384),
+                        help='Code-signature page size in bytes (default: UNIXNU_PAGE_SIZE or 16384)')
     args = parser.parse_args()
-    build(args.unixnu.expanduser().resolve(), args.os_root.expanduser().resolve(), args.output.expanduser().resolve())
+    build(args.unixnu.expanduser().resolve(), args.os_root.expanduser().resolve(),
+          args.output.expanduser().resolve(), pagesize=args.pagesize)
 
 
 if __name__ == '__main__':

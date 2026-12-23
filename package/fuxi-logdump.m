@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// fuxi iOS 27 log dump (2026-12-05), after the iOS 17 port's package/fuxi-logdump.m (ljhhkx529/unixnu-fuxi 99f33e2).
+// Xiaomi 13 (fuxi) iOS 27 live console diagnostic log streamer.
 //
 // The unified log is not persisted on this port, so its history cannot be read; the live stream can (what `log stream` uses:
 // LoggingSupport's os_activity_stream). This daemon follows it and keeps the messages of the processes behind Apple's online
@@ -43,10 +43,10 @@ static const char *const kDefaultProcesses[] = {
     "Journal", "Podcasts", "MobileStore", "Freeform", "Translate", "translationd", "mobileassetd",
     "Setup", "budd", "mobileactivationd", "purplebuddy",
     "akd", "Preferences", "accountsd", "appleaccountd", "familycircled", "Family", "cdpd",
-    "amsaccountsd", "adid", "absd", "fuxi-anisetted", "fuxi-sapd", "installd", "fairplayd.H2",
-    "locationd", "fuxi-sensord", "Measure", "GeneralMapsWidget", "Maps",
+    "amsaccountsd", "adid", "absd", "unixnu-anisetted", "unixnu-sapd", "fuxi-cellular", "CommCenter", "installd", "fairplayd.H2",
+    "locationd", "Measure", "GeneralMapsWidget", "Maps",
     "wifid", "wifip2pd", "rapportd", "PerfPowerServices", "powerd", "bluetoothd", "sharingd",
-    "NativeAdrenoMetalPlugin.dylib",
+    "NativeAdrenoMetal",
 };
 static char gProcesses[96][48];
 static unsigned gProcessCount;
@@ -140,14 +140,14 @@ static bool urgent(const char *text)
         "imeout", "imed out", "rejected", "not allowed", "unsupported", "nsupported",
         "EXCEPTION", "Exception", "Terminating", "unrecognized", "ASSERTION", "PRECONDITION", "CAException", "ExceptionBarrier",
         "Could not", "Unknown product", "Initial route", "SubPort", "ssrc",
-        "ShengAudio:", "19.2MHz", "AHSFirmwareReadyNotifier",
+        "NativeIOA2", "19.2MHz", "AHSFirmwareReadyNotifier",
         "AQMEIO", "AudioQueue", "-66681", "StartIO", "StartInput",
         "DigitalMic", "PlayAndRecord", "ClientEntry.mm:921", "SynthOutput.mm:725",
-        "fuxi-camera-hal", "ISPCapture", "ISP.mediacapture", "BWFigCapture", "FigCapture",
-        "[fuxi-metal-refuse]", "native-metal:", "protection", "[fuxi-sensord]", "GeneralMaps", "MKMapSnapshot", "VectorKit",
+        "FuxiVirtualUvc", "BWFigCapture", "FigCapture",
+        "[fuxi-metal-refuse]", "native-metal:", "protection", "GeneralMaps", "MKMapSnapshot", "VectorKit",
         "Activation", "activation", "Buddy", "buddy", "Setup", "Passcode", "passcode", "Biometric", "Pearl", "Keybag",
-        "FuxiAppleID", "FuxiStore", "FuxiMescal", "FuxiInstalld", "FuxiAutoLock", "AARequest", "AAResponse", "AAAbsintheSigner", "AKURLSessHdrs", "AKSessionHeaders",
-        "AKAnisette", "AIASSession", "WireReq", "fuxi-anisetted", "fuxi-sapd", "anisette", "AuthKit", "AppleAccount", "GrandSlam",
+        "AppleAuthStore", "AARequest", "AAResponse", "AAAbsintheSigner", "AKURLSessHdrs", "AKSessionHeaders",
+        "AKAnisette", "AIASSession", "WireReq", "unixnu-anisetted", "unixnu-sapd", "fuxi-cellular", "anisette", "AuthKit", "AppleAccount", "GrandSlam",
         "AKAuthentication", "authkit", "fairplay",
         "PencilKit", "InstalledApps", "SettingsHost", "AppSystemSettings",
         "AMSBag", "AMSError", "Journaling", "Moments", "Freeform", "Podcasts", "MobileStore", "Translate",

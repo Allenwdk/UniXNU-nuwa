@@ -11,6 +11,10 @@
 extern "C" {
 #endif
 
+#define QCOM_SDX70_IPCRTR_INTENT_SIZE  17408u /* 0x4400 bytes for full QMI UIM/NAS/PBM/PDC/IMS */
+#define QCOM_SDX70_IPCRTR_INTENT_COUNT 10u
+#define QCOM_SDX70_TX_QUEUE_SLOTS      64u
+
 #define QCOM_GLINK_MAX_CHANNELS 6u
 #define QCOM_GLINK_MAX_REMOTE_INTENTS 48u   /* the audio DSP offers 24 small intents on adsp_apps before granting a larger one */
 #define QCOM_GLINK_MAX_LOCAL_INTENTS 24u
@@ -66,18 +70,23 @@ typedef struct {
     QcomGlinkFifo tx, rx;
     void (*kick)(void *context);
     void *kick_context;
-    uint32_t features;
+    uint32_t features, pending_closes;
     uint8_t version_sent, version_agreed, broken, kick_pending, notify_sent;
     uint16_t next_lcid;
     QcomGlinkChannel channel[QCOM_GLINK_MAX_CHANNELS];
     /* Counters for the log. */
     uint32_t rx_messages, tx_messages, rx_data, unknown_opens, dropped;
+    /* Remote OPEN may precede the local client's registration. */
+    struct {char name[QCOM_GLINK_NAME]; uint16_t rcid; uint8_t used;} pending_open[QCOM_GLINK_MAX_CHANNELS];
     char last_unknown[QCOM_GLINK_NAME];
     char unknown_names[96];  /* the distinct names of those opens, space separated, as many as fit */
 } QcomGlink;
 
 /* Sets up the link on its FIFOs (rx may have no data yet: the remote makes its FIFO later) and resets the indices we own. */
 void qcom_glink_init(QcomGlink *g, QcomGlinkFifo tx, QcomGlinkFifo rx, void (*kick)(void *), void *kick_context);
+/* Reconnect the application endpoint to a live remote. Preserve FIFO indices,
+ * close the previous local channels (bit N means channel N), then reopen clients. */
+int qcom_glink_reconnect(QcomGlink *g, QcomGlinkFifo tx, QcomGlinkFifo rx, void (*kick)(void *), void *context, uint32_t channels);
 /* The remote's FIFO once it exists. */
 void qcom_glink_set_rx(QcomGlink *g, volatile uint8_t *data, uint32_t length);
 /* Registers a channel by name with intent_count receive buffers of intent_size bytes in storage. open_now: we send OPEN ourselves;

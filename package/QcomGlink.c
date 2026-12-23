@@ -81,7 +81,7 @@ static int command(QcomGlink *g, uint16_t cmd, uint16_t param1, uint32_t param2)
     return tx(g, m, 8, 0, 0);
 }
 
-void qcom_glink_init(QcomGlink *g, QcomGlinkFifo txf, QcomGlinkFifo rxf, void (*kick)(void *), void *kick_context)
+static void initialize(QcomGlink *g, QcomGlinkFifo txf, QcomGlinkFifo rxf, void (*kick)(void *), void *kick_context, int reset)
 {
     for (size_t i = 0; i < sizeof *g; ++i) ((uint8_t *)g)[i] = 0;
     g->tx = txf;
@@ -90,9 +90,23 @@ void qcom_glink_init(QcomGlink *g, QcomGlinkFifo txf, QcomGlinkFifo rxf, void (*
     g->kick_context = kick_context;
     g->features = QCOM_GLINK_FEATURE_INTENT_REUSE;
     g->next_lcid = 1;
-    *g->tx.head = 0;
-    *g->rx.tail = 0;
+    if (reset) {*g->tx.head = 0; *g->rx.tail = 0;}
     barrier();
+}
+
+void qcom_glink_init(QcomGlink *g, QcomGlinkFifo txf, QcomGlinkFifo rxf, void (*kick)(void *), void *context)
+{
+    initialize(g, txf, rxf, kick, context, 1);
+}
+int qcom_glink_reconnect(QcomGlink *g, QcomGlinkFifo txf, QcomGlinkFifo rxf, void (*kick)(void *), void *context, uint32_t channels)
+{
+    initialize(g, txf, rxf, kick, context, 0);
+    g->version_sent = g->version_agreed = 1;
+    g->pending_closes = channels;
+    for (unsigned id = 1; id < 32; ++id)
+        if ((channels & (1u << id)) && command(g, QCOM_GLINK_CLOSE, (uint16_t)id, 0)) return QcomGlinkAgain;
+    if (g->kick_pending) {g->kick_pending = 0; g->kick(g->kick_context);}
+    return QcomGlinkOk;
 }
 
 void qcom_glink_set_rx(QcomGlink *g, volatile uint8_t *data, uint32_t length)
@@ -178,9 +192,27 @@ static void progress(QcomGlink *g)
         g->version_sent = 1;
     }
     if (!g->version_agreed) return;
+    for (unsigned p = 0; p < QCOM_GLINK_MAX_CHANNELS; ++p) {
+        if (!g->pending_open[p].used) continue;
+        for (unsigned i = 0; i < QCOM_GLINK_MAX_CHANNELS; ++i) {
+            QcomGlinkChannel *c = &g->channel[i];
+            if (!c->used) continue;
+            unsigned same = 1;
+            for (unsigned b = 0; same && b < QCOM_GLINK_NAME; ++b) {
+                if (c->name[b] != g->pending_open[p].name[b]) same = 0;
+                if (!c->name[b]) break;
+            }
+            if (!same) continue;
+            if (command(g, QCOM_GLINK_OPEN_ACK, g->pending_open[p].rcid, 0)) return;
+            c->rcid = g->pending_open[p].rcid;
+            c->remote_open = 1;
+            g->pending_open[p].used = 0;
+            break;
+        }
+    }
     for (unsigned i = 0; i < QCOM_GLINK_MAX_CHANNELS; ++i) {
         QcomGlinkChannel *c = &g->channel[i];
-        if (!c->used) continue;
+        if (!c->used || (c->lcid < 32 && (g->pending_closes & (1u << c->lcid)))) continue;
         if (c->open_sent == 0 || (c->open_sent == 2 && c->remote_open)) {
             if (send_open(g, c)) return;
         }
@@ -300,6 +332,19 @@ static int receive_one(QcomGlink *g)
             g->unknown_opens++;
             for (unsigned b = 0; b < QCOM_GLINK_NAME; ++b) g->last_unknown[b] = name[b];
             note_unknown(g, name);
+            unsigned slot = QCOM_GLINK_MAX_CHANNELS;
+            for (unsigned i = 0; i < QCOM_GLINK_MAX_CHANNELS; ++i)
+                if (g->pending_open[i].used && g->pending_open[i].rcid == param1) {slot = i; break;}
+            if (slot == QCOM_GLINK_MAX_CHANNELS)
+                for (unsigned i = 0; i < QCOM_GLINK_MAX_CHANNELS; ++i)
+                    if (!g->pending_open[i].used) {slot = i; break;}
+            if (slot == QCOM_GLINK_MAX_CHANNELS) {
+                slot = (g->unknown_opens - 1) % QCOM_GLINK_MAX_CHANNELS;
+                g->dropped++;
+            }
+            for (unsigned b = 0; b < QCOM_GLINK_NAME; ++b) g->pending_open[slot].name[b] = name[b];
+            g->pending_open[slot].rcid = param1;
+            g->pending_open[slot].used = 1;
         } else {
             if (c->remote_open && c->up && c->client.state) c->client.state(c->context, c, 0);
             if (c->remote_open) reset_channel(c);
@@ -316,6 +361,8 @@ static int receive_one(QcomGlink *g)
         break;
     case QCOM_GLINK_CLOSE:
         if (command(g, QCOM_GLINK_CLOSE_ACK, param1, 0)) return 0;
+        for (unsigned i = 0; i < QCOM_GLINK_MAX_CHANNELS; ++i)
+            if (g->pending_open[i].used && g->pending_open[i].rcid == param1) g->pending_open[i].used = 0;
         if ((c = by_rcid(g, param1))) {
             const int was = c->up;
             if (c->open_sent == 1 && command(g, QCOM_GLINK_CLOSE, c->lcid, 0)) return 0;
@@ -324,6 +371,7 @@ static int receive_one(QcomGlink *g)
         }
         break;
     case QCOM_GLINK_CLOSE_ACK:
+        if (param1 < 32) g->pending_closes &= ~(1u << param1);
         break;
     case QCOM_GLINK_INTENT: {
         if (param2 > (g->rx.length - 8) / 8) return QcomGlinkCorrupt;

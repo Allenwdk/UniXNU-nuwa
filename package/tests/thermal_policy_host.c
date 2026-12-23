@@ -187,7 +187,7 @@ static void test_d1_lmh_cap(void)
 
 static void test_gold_shed_policy(void)
 {
-    struct sheng_gold_shed_state st = {0, 0, 0, 0, 0};
+    struct sheng_gold_shed_state st = {0};
 
     /* Disabled or not ready: never parks A710 cores. */
     assert(sheng_gold_shed_update(&st, 0u, 1, 1, 950u, 1, 1, 4u, 0u, 16000000ull) == SHENG_CPU_MASK_ALL);

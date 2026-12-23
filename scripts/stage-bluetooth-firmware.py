@@ -43,13 +43,17 @@ def main():
     prefix = prefix_match.group(1)
 
     source_dir = args.source.expanduser().resolve()
+    fuxi_qca_dir = (DEVICE / '.cache/firmware/fuxi/qca').resolve()
     staged = {}
     for name, expected in manifest['files'].items():
         if not VALID_NAME.fullmatch(name):
             raise SystemExit(f'Unsupported Bluetooth firmware name: {name}')
         cached = source_dir / name
+        fuxi_cached = fuxi_qca_dir / name
         fetched = False
-        if cached.is_file():
+        if fuxi_cached.is_file() and hashlib.sha256(fuxi_cached.read_bytes()).hexdigest() == expected['sha256']:
+            data = fuxi_cached.read_bytes()
+        elif cached.is_file():
             data = cached.read_bytes()
         elif args.fetch:
             req = urllib.request.Request(raw_url(manifest, name), headers={'User-Agent': 'UniXNU-fuxi/1.0'})

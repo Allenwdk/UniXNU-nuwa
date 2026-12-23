@@ -31,7 +31,7 @@ index 0d9c70a..f256633 100644
 +native_adreno_connect_granted(io_object_t obj)
 +{
 +	IOUserClient * client = OSDynamicCast(IOUserClient, (OSObject *) obj);
-+	return client && (0 == strcmp(client->getMetaClass()->getClassName(), "AGXDeviceUserClient") || 0 == strcmp(client->getMetaClass()->getClassName(), "ShengAudioUserClient") || 0 == strcmp(client->getMetaClass()->getClassName(), "FuxiCameraUserClient") || 0 == strcmp(client->getMetaClass()->getClassName(), "IO80211APIUserClient"));
++	return client && (0 == strcmp(client->getMetaClass()->getClassName(), "AGXDeviceUserClient") || 0 == strcmp(client->getMetaClass()->getClassName(), "FuxiSpuClient") || 0 == strcmp(client->getMetaClass()->getClassName(), "IO80211APIUserClient"));
 +}
 +
  kern_return_t
@@ -97,7 +97,7 @@ index d4272a1..fb9b778 100644
 -	/* Check kobject mig filter mask, if exists. */
 +	/* Check kobject mig filter mask, if exists. The native GPU driver's own user client is mapped and unmapped by its
 +	 * sandboxed Metal clients (iconservicesagent, cameracaptured, poster extensions), which the original profiles never
-+	 * let reach io_connect_map_memory_into_task or AdrenoMetal's self-task mach_vm_* mapping RPCs (4801 deallocate,
++	 * let reach io_connect_map_memory_into_task or NativeMetal's self-task mach_vm_* mapping RPCs (4801 deallocate,
 +	 * 4808 read_overwrite, 4813/4821..4825 remap/remap_new, 4815 region_recurse, 4816 region) used for IOSurface textures
 +	 * and buffers. */
 +	boolean_t self_vm_grant = FALSE;
