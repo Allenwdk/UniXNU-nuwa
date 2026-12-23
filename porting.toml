@@ -225,6 +225,8 @@ result = "Unified 16K runtime addon builder with input-fingerprint cache for Nat
 [[area.evidence]]
 kind = "host"
 reference = "https://github.com/UniXNU/UniXNU-fuxi/actions/runs/51335587900"
+command = "gh workflow run package.yml -R UniXNU/UniXNU-fuxi -f use_github_hosted=true -f ram=12gb -f init_data=true"
+revision = "b03fd856135d3cf05f6d5005af87ba1e35a71169"
 result = "Green macos-26 package CI (b03fd85): artifact images-ios-27.0.1-24A446-v57ap-16k-12gb (183,328,409 B), boot-12gb.img 54,501,376 B (<= 201,326,592 B)."
 
 [[area]]
