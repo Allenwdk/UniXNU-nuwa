@@ -1,0 +1,183 @@
+/* SPDX-License-Identifier: BSD-2-Clause-Patent */
+/* Host ASan+UBSan unit test for SM8550/A740 GpuIfpc.h fail-closed MMIO & restart gates. */
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "GpuIfpc.h"
+
+struct mock_gpu {
+    uint32_t gx_status;
+    uint32_t ahb_status;
+    uint32_t fence_ctrl;
+    uint32_t keepalive;
+    uint32_t gpu_reg_val;
+    int oob_wake_ok;
+    unsigned oob_acquires;
+    unsigned oob_releases;
+    unsigned ahb_clears;
+    unsigned gpu_reads;
+    unsigned gpu_writes;
+    unsigned keepalive_ons;
+    unsigned keepalive_offs;
+};
+
+static int mock_read_gmu(void *cookie, uint32_t reg, uint32_t *out) {
+    struct mock_gpu *m = (struct mock_gpu *)cookie;
+    if (reg == SHENG_GMU_REG_GX_STATUS) *out = m->gx_status;
+    else if (reg == SHENG_GMU_REG_AHB_FENCE_STATUS) *out = m->ahb_status;
+    else if (reg == SHENG_GMU_REG_AO_AHB_FENCE_CTRL) *out = m->fence_ctrl;
+    else *out = 0u;
+    return 0;
+}
+
+static int mock_write_gmu(void *cookie, uint32_t reg, uint32_t val) {
+    struct mock_gpu *m = (struct mock_gpu *)cookie;
+    if (reg == SHENG_GMU_REG_KEEPALIVE) {
+        m->keepalive = val;
+        if (val) m->keepalive_ons++;
+        else m->keepalive_offs++;
+    } else if (reg == SHENG_GMU_REG_AHB_FENCE_STATUS_CLR) {
+        m->ahb_status &= ~val;
+        m->ahb_clears++;
+    }
+    return 0;
+}
+
+static int mock_read_gpu(void *cookie, uint32_t reg, uint32_t *out) {
+    struct mock_gpu *m = (struct mock_gpu *)cookie;
+    (void)reg;
+    m->gpu_reads++;
+    *out = m->gpu_reg_val;
+    return 0;
+}
+
+static int mock_write_gpu(void *cookie, uint32_t reg, uint32_t val) {
+    struct mock_gpu *m = (struct mock_gpu *)cookie;
+    (void)reg;
+    m->gpu_writes++;
+    m->gpu_reg_val = val;
+    return 0;
+}
+
+static void mock_barrier(void *cookie) { (void)cookie; }
+static void mock_delay_us(void *cookie, unsigned us) { (void)cookie; (void)us; }
+
+static int mock_oob_acquire(void *cookie, int *did_set_oob) {
+    struct mock_gpu *m = (struct mock_gpu *)cookie;
+    m->oob_acquires++;
+    if (!m->oob_wake_ok) {
+        if (did_set_oob) *did_set_oob = 0;
+        return -2;
+    }
+    m->gx_status = 0u;
+    m->fence_ctrl = 0u;
+    if (did_set_oob) *did_set_oob = 1;
+    return 0;
+}
+
+static void mock_oob_release(void *cookie, int did_set_oob) {
+    struct mock_gpu *m = (struct mock_gpu *)cookie;
+    if (did_set_oob) m->oob_releases++;
+}
+
+int main(void) {
+    const struct sheng_gpu_ifpc_ops base_ops = {
+        .read_gmu = mock_read_gmu,
+        .read_gpu = mock_read_gpu,
+        .write_gpu = mock_write_gpu,
+        .barrier = mock_barrier,
+        .delay_us = mock_delay_us,
+    };
+    const struct sheng_gpu_ifpc_guard_ops guard_ops = {
+        .base = &base_ops,
+        .write_gmu = mock_write_gmu,
+        .irq_disable = NULL,
+        .irq_restore = NULL,
+        .oob_acquire = mock_oob_acquire,
+        .oob_release = mock_oob_release,
+    };
+
+    /* 1. Sticky historical drop bits (0x3 in 0x23b13) while GX is live & unfenced MUST NOT poison fenced_read! */
+    {
+        struct mock_gpu m = {
+            .gx_status = 0u,
+            .ahb_status = 0x3u,
+            .fence_ctrl = 0u,
+            .gpu_reg_val = 0x12345678u,
+            .oob_wake_ok = 1,
+        };
+        sheng_gpu_ifpc_keepalive_t ka = {0};
+        uint32_t out = 0u;
+        assert(sheng_gpu_ifpc_fenced_read(&guard_ops, &m, &ka, 0x0210u * 4u, &out) == 0);
+        assert(out == 0x12345678u);
+        assert(m.gpu_reads == 1u);
+        assert(m.oob_acquires == 0u);
+        assert(m.keepalive == 0u && m.keepalive_ons == 1u && m.keepalive_offs == 1u);
+        assert(sheng_gpu_ifpc_keepalive_refcount(&ka) == 0u);
+    }
+
+    /* 2. Collapsed GX (0x3) with sticky 0x23b13 -> wakes via OOB_GPU_SET, clears 0x23b14=0x7, reads GX, releases OOB+KA. */
+    {
+        struct mock_gpu m = {
+            .gx_status = 0x3u,
+            .ahb_status = 0x3u,
+            .fence_ctrl = 0x1u,
+            .gpu_reg_val = 0xfeedbeefu,
+            .oob_wake_ok = 1,
+        };
+        sheng_gpu_ifpc_keepalive_t ka = {0};
+        uint32_t out = 0u;
+        assert(sheng_gpu_ifpc_fenced_read(&guard_ops, &m, &ka, 0x0210u * 4u, &out) == 0);
+        assert(out == 0xfeedbeefu);
+        assert(m.oob_acquires == 1u && m.oob_releases == 1u);
+        assert(m.ahb_clears == 1u && m.ahb_status == 0u);
+        assert(m.gpu_reads == 1u);
+        assert(m.keepalive == 0u && sheng_gpu_ifpc_keepalive_refcount(&ka) == 0u);
+    }
+
+    /* 3. Collapsed GX when OOB wake fails -> fails closed with ZERO raw GX MMIO touches. */
+    {
+        struct mock_gpu m = {
+            .gx_status = 0x3u,
+            .ahb_status = 0x1u,
+            .fence_ctrl = 0x1u,
+            .gpu_reg_val = 0xdeadcafeu,
+            .oob_wake_ok = 0,
+        };
+        sheng_gpu_ifpc_keepalive_t ka = {0};
+        uint32_t out = 0xaaaaaaaau;
+        assert(sheng_gpu_ifpc_fenced_read(&guard_ops, &m, &ka, 0x0210u * 4u, &out) < 0);
+        assert(out == 0u);
+        assert(m.gpu_reads == 0u);
+        assert(m.oob_acquires == 1u && m.oob_releases == 0u);
+        assert(m.keepalive == 0u && sheng_gpu_ifpc_keepalive_refcount(&ka) == 0u);
+    }
+
+    /* 4. evaluate_restart ignores sticky 0x23b13 drop bits when GX is live & unfenced, and fails closed under live GMU IFPC/ACD. */
+    {
+        struct mock_gpu m = { .gx_status = 0u, .ahb_status = 0x3u, .fence_ctrl = 0u };
+        struct sheng_gpu_restart_gate_result res;
+        sheng_gpu_ifpc_evaluate_restart(&base_ops, &m, 1, 1, 1, &res);
+        assert(res.verdict == SHENG_GPU_RESTART_FAIL_CLOSED_GMU);
+        assert(res.gx_readable == 1 && res.restore_ifpc_on_fail == 0);
+
+        sheng_gpu_ifpc_evaluate_restart(&base_ops, &m, 0, 1, 0, &res);
+        assert(res.verdict == SHENG_GPU_RESTART_ALLOW_SW_RESET);
+        assert(res.gx_readable == 1);
+
+        sheng_gpu_ifpc_evaluate_restart(&base_ops, &m, 1, 0, 1, &res);
+        assert(res.verdict == SHENG_GPU_RESTART_ABORT_OOB_FAILED);
+        assert(res.gx_readable == 0 && res.keep_ifpc_active == 1);
+    }
+
+    /* 5. Load-gated IFPC pause/resume hysteresis + immediate panel_off resume. */
+    assert(sheng_gpu_ifpc_should_pause(5u, 1u, 100u, 0, 0, 0, 0) == 1);
+    assert(sheng_gpu_ifpc_should_pause(1u, 1u, 50u, 0, 0, 100000000ull, 1) == 1);
+    assert(sheng_gpu_ifpc_should_pause(1u, 1u, 50u, 0, 0, 200000000ull, 1) == 0);
+    assert(sheng_gpu_ifpc_should_pause(8u, 1u, 900u, 1, 1, 0, 1) == 0);
+
+    printf("PASS: gpu_ifpc_host (sticky-0x23b13, OOB wake+clear, fail-closed, restart gate, pause hysteresis)\n");
+    return 0;
+}

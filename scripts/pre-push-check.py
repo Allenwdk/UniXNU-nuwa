@@ -211,6 +211,7 @@ def check_host_tests():
             ('thermallevel_host', [tests_dir / 'thermallevel_host.c'], ['-I', pkg]),
             ('battery_snapshot_host', [tests_dir / 'battery_snapshot_host.c', pkg / 'ShengBattmgr.c'], ['-I', pkg]),
             ('bindfs_id_host', [tests_dir / 'bindfs_id_host.c'], ['-I', pkg]),
+            ('gpu_ifpc_host', [tests_dir / 'gpu_ifpc_host.c'], ['-I', pkg]),
         ]
         for name, srcs, flags in c_tests:
             exe = tmp / name
@@ -227,7 +228,7 @@ def check_host_tests():
             run_cmd(['clang++', '-std=c++17', '-O1', '-g', '-fsanitize=address,undefined',
                      '-Wall', '-Wextra', '-Werror', *flags, *srcs, '-o', exe])
             run_cmd([exe])
-    print('  OK: all 7 package/tests/ ASan+UBSan suites passed')
+    print(f'  OK: all {len(c_tests) + len(cpp_tests)} package/tests/ ASan+UBSan suites passed')
 
 
 def check_hygiene():

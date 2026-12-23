@@ -88,6 +88,9 @@ QcomSmemPartition gPart;
 QcomSmp2p gP2p;
 int gStopEntry = -1;
 QcomQmp gQmp;
+IOLock *gQmpLock;
+volatile uint32_t gQmpLockBusy;
+volatile uint32_t gQmpWorkerActive;
 QcomGlink gGlink;
 bool gGlinkStarted;
 QcomRscLayout gLayout;
@@ -158,6 +161,25 @@ uint32_t waitEvents(uint32_t ms) {
 
 void ring(uint32_t client, uint32_t signal) {wr(gIpcc, QCOM_IPCC_SEND, qcom_ipcc_id(client, signal));}
 void kickAop(void *) {ring(QCOM_IPCC_CLIENT_AOP, QCOM_IPCC_SIGNAL_GLINK_QMP);}
+
+IOLock *ensureQmpLock() {
+    IOLock *lock = __atomic_load_n(&gQmpLock, __ATOMIC_ACQUIRE);
+    if (lock) return lock;
+    while (__atomic_exchange_n(&gQmpLockBusy, 1u, __ATOMIC_ACQUIRE) != 0u) IOSleep(1);
+    lock = __atomic_load_n(&gQmpLock, __ATOMIC_ACQUIRE);
+    if (!lock) {
+        lock = IOLockAlloc();
+        __atomic_store_n(&gQmpLock, lock, __ATOMIC_RELEASE);
+    }
+    __atomic_store_n(&gQmpLockBusy, 0u, __ATOMIC_RELEASE);
+    return lock;
+}
+
+bool ensureQmpWindowsLocked() {
+    if (!gIpcc.va && !mapWindow(gIpcc, kIpcc, 0x1000)) return false;
+    if (!gAoss.va && !mapWindow(gAoss, kAoss, 0x1000)) return false;
+    return true;
+}
 void kickGlink(void *) {ring(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_GLINK_QMP);}
 void kickSmp2p() {ring(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_SMP2P);}
 
@@ -651,16 +673,24 @@ bool start() {
     kickSmp2p();
     stage(StDoorbells);
 
-    qcom_qmp_init(&gQmp, reinterpret_cast<volatile uint32_t *>(gAoss.va), 0x400, kickAop, nullptr);
-    for (int phase = 0; phase < 4 && qcom_qmp_step(&gQmp) > 0 && gQmp.state != QcomQmpOpen; ++phase)
-        waitUntil(1000, [] {return qcom_qmp_step(&gQmp) == QcomQmpOpen || gQmp.state < 0;});
+    IOLock *qlock = ensureQmpLock();
+    if (!qlock) {fail(StLoadState, -12); release(dtb); release(adsp); return false;}
+    IOLockLock(qlock);
+    if (gQmp.state != QcomQmpOpen) {
+        qcom_qmp_init(&gQmp, reinterpret_cast<volatile uint32_t *>(gAoss.va), 0x400, kickAop, nullptr);
+        for (int phase = 0; phase < 4 && qcom_qmp_step(&gQmp) > 0 && gQmp.state != QcomQmpOpen; ++phase)
+            waitUntil(1000, [] {return qcom_qmp_step(&gQmp) == QcomQmpOpen || gQmp.state < 0;});
+    }
     native_adsp_stats[5] = (native_adsp_stats[5] & ~0xff) | (gQmp.state & 0xff);
-    if (gQmp.state != QcomQmpOpen) {fail(StLoadState, gQmp.state); release(dtb); release(adsp); return false;}
+    if (gQmp.state != QcomQmpOpen) {IOLockUnlock(qlock); fail(StLoadState, gQmp.state); release(dtb); release(adsp); return false;}
     qcom_qmp_send(&gQmp, "{class: image, res: load_state, name: adsp, val: on}");
     if (!waitUntil(1000, [] {return qcom_qmp_step(&gQmp) == QcomQmpOpen;})) {
         qcom_qmp_abandon(&gQmp);
+        IOLockUnlock(qlock);
         fail(StLoadState, -60); release(dtb); release(adsp); return false;
     }
+    __atomic_store_n(&gQmpWorkerActive, 1u, __ATOMIC_RELEASE);
+    IOLockUnlock(qlock);
     stage(StLoadState);
 
     // A copy of the command database, held only while the levels are looked up (a static copy would sit in the kernel's __DATA).
@@ -733,8 +763,15 @@ void adspThread(void *, wait_result_t) {
     if (!PE_parse_boot_argn("adsp", &mode, sizeof mode)) mode = 2;   // fuxi Step 2: full ADSP + GLINK + battery by default; adsp=1 surveys only, adsp=0 disables
     // Wait for UFS/touch/Wi-Fi bring-up to settle before reading modem_a and starting ADSP.
     IOSleep(mode >= 2 ? 20000 : 10000);
-    if (!mapWindow(gSmemW, kSmem, kSmemSize) || !mapWindow(gMutex, kMutex, 0x1000) || !mapWindow(gIpcc, kIpcc, 0x1000) ||
-        !mapWindow(gAoss, kAoss, 0x1000) || !mapWindow(gRsc, kRscDrv, 0x10000)) {
+    IOLock *qlock = ensureQmpLock();
+    bool qmpOk = false;
+    if (qlock) {
+        IOLockLock(qlock);
+        qmpOk = ensureQmpWindowsLocked();
+        IOLockUnlock(qlock);
+    }
+    if (!mapWindow(gSmemW, kSmem, kSmemSize) || !mapWindow(gMutex, kMutex, 0x1000) ||
+        !qmpOk || !mapWindow(gRsc, kRscDrv, 0x10000)) {
         fail(StMapped, -12);
         return;
     }
@@ -759,20 +796,60 @@ void adspThread(void *, wait_result_t) {
 }  // namespace
 
 extern "C" int fuxi_adsp_qmp_send(const char *msg) {
-    if (!gClientLock || !msg || !msg[0] || gQmp.state != QcomQmpOpen) return -60;
-    IOLockLock(gClientLock);
-    strlcpy(gQmpReqMsg, msg, sizeof gQmpReqMsg);
-    __atomic_store_n(&gQmpReqState, 1, __ATOMIC_RELEASE);
-    IOLockUnlock(gClientLock);
-    wake(kEvAop);
-    for (unsigned i = 0; i < 200; ++i) {
-        int st = __atomic_load_n(&gQmpReqState, __ATOMIC_ACQUIRE);
-        if (st == 3) { __atomic_store_n(&gQmpReqState, 0, __ATOMIC_RELEASE); return 0; }
-        if (st < 0) { __atomic_store_n(&gQmpReqState, 0, __ATOMIC_RELEASE); return -61; }
-        IOSleep(10);
+    if (!msg || !msg[0]) return -22;
+    IOLock *qlock = ensureQmpLock();
+    if (!qlock) return -12;
+    IOLockLock(qlock);
+    if (__atomic_load_n(&gQmpWorkerActive, __ATOMIC_ACQUIRE)) {
+        if (!gClientLock || gQmp.state != QcomQmpOpen) {
+            IOLockUnlock(qlock);
+            return -60;
+        }
+        IOLockLock(gClientLock);
+        strlcpy(gQmpReqMsg, msg, sizeof gQmpReqMsg);
+        __atomic_store_n(&gQmpReqState, 1, __ATOMIC_RELEASE);
+        IOLockUnlock(gClientLock);
+        wake(kEvAop);
+        int rc = -62;
+        for (unsigned i = 0; i < 200; ++i) {
+            int st = __atomic_load_n(&gQmpReqState, __ATOMIC_ACQUIRE);
+            if (st == 3) { __atomic_store_n(&gQmpReqState, 0, __ATOMIC_RELEASE); rc = 0; break; }
+            if (st < 0) { __atomic_store_n(&gQmpReqState, 0, __ATOMIC_RELEASE); rc = -61; break; }
+            IOSleep(10);
+        }
+        if (rc == -62) __atomic_store_n(&gQmpReqState, 0, __ATOMIC_RELEASE);
+        IOLockUnlock(qlock);
+        return rc;
     }
-    __atomic_store_n(&gQmpReqState, 0, __ATOMIC_RELEASE);
-    return -62;
+    // Early-boot direct polled AOSS QMP path (used e.g. by GpuPowerProbe ACD init before AdspProbe starts).
+    if (!ensureQmpWindowsLocked()) {
+        IOLockUnlock(qlock);
+        return -12;
+    }
+    if (gQmp.state != QcomQmpOpen) {
+        qcom_qmp_init(&gQmp, reinterpret_cast<volatile uint32_t *>(gAoss.va), 0x400, kickAop, nullptr);
+        for (unsigned ms = 0; ms < 1000 && qcom_qmp_step(&gQmp) > 0 && gQmp.state != QcomQmpOpen; ++ms) {
+            IOSleep(1);
+        }
+    }
+    if (gQmp.state != QcomQmpOpen) {
+        IOLockUnlock(qlock);
+        return -60;
+    }
+    if (qcom_qmp_send(&gQmp, msg) != QcomQmpSending) {
+        IOLockUnlock(qlock);
+        return -61;
+    }
+    for (unsigned ms = 0; ms < 1000 && qcom_qmp_step(&gQmp) == QcomQmpSending; ++ms) {
+        IOSleep(1);
+    }
+    if (gQmp.state != QcomQmpOpen) {
+        qcom_qmp_abandon(&gQmp);
+        IOLockUnlock(qlock);
+        return -62;
+    }
+    IOLockUnlock(qlock);
+    return 0;
 }
 
 extern "C" ShengAdspChannel *sheng_adsp_channel(const char *name, uint32_t intent_size, uint32_t intent_count, int initiator,
