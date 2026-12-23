@@ -140,6 +140,7 @@ void stage(int step) { native_audio_stats[0] = step; }
 
 struct Audio {
     Region gccLow, gcc18, gcc1e, gcc23, gccVote, smmu, se;
+    Region txMacro;
     Region pins[16];
     unsigned pinCount;
     Region rcvSwitchPin;
@@ -331,6 +332,37 @@ void cs35DelayMs(void *, uint32_t ms) { IOSleep(ms); }
 
 int rtGprSend(void *, const uint8_t *pkt, uint32_t len) {
     return sendPkt(pkt, len) ? 0 : -1;
+}
+
+void rtWakeLoop(void *) {
+    wakeLoop();
+}
+
+void stopInput();
+bool graphs(uint32_t opcode);
+bool micBringUp();
+
+int rtPcmQuiesce(void *, bool stopPlay, bool stopCap) {
+    if (stopPlay && gAudio.running) {
+        gAudio.running = false;
+        gAudio.stopAsked = 0;
+        graphs(AR_OP_GRAPH_STOP);
+        if (gAudio.ioa2) __atomic_store_n(&gAudio.ioa2->active_route, NATIVE_IOA2_ROUTE_NONE, __ATOMIC_RELEASE);
+        native_audio_stats[14] = native_audio_stats[14] + (1 << 16);
+    }
+    if (stopCap && gAudio.capturing) stopInput();
+    return 0;
+}
+
+int wcdMicSetPath(void *, bool enabled, uint32_t /*channelMask*/) {
+    if (enabled && !gAudio.micReady) {
+        if (!micBringUp()) return -1;
+    }
+    if (!gAudio.micReady || !gAudio.txMacro.va) return enabled ? -1 : 0;
+    const uint32_t cur = rd32(gAudio.txMacro.va, 0x400);
+    wr32(gAudio.txMacro.va, 0x400, enabled ? (cur & ~0x10u) : (cur | 0x10u));
+    __atomic_store_n(&sheng_audio_mic_active, enabled ? 1u : 0u, __ATOMIC_RELEASE);
+    return 0;
 }
 
 bool setupBuffer() {
@@ -531,26 +563,28 @@ bool submit(uint64_t n) {
     int16_t period[kPeriodFrames * kChannels];
     memset(period, 0, sizeof period);
 
-    if (gAudio.ioa2) {
-        const uint32_t route = gAudio.activeRoute;
-        const int16_t *ring = (route == NATIVE_IOA2_ROUTE_RECEIVER) ? gAudio.ioa2->receiver_ring : gAudio.ioa2->speaker_ring;
-        const uint32_t ringCh = (route == NATIVE_IOA2_ROUTE_RECEIVER) ? 1u : kChannels;
-        const uint32_t vol = (route == NATIVE_IOA2_ROUTE_RECEIVER)
-                             ? __atomic_load_n(&gAudio.ioa2->receiver_volume, __ATOMIC_RELAXED)
-                             : __atomic_load_n(&gAudio.ioa2->speaker_volume, __ATOMIC_RELAXED);
-        const uint32_t volQ15 = native_ioa2_volume_q15(vol);
-        if (ring) {
-            qcom_fuxi_audio_render_period(&gAudio.rt, ring, ringCh, NATIVE_IOA2_RING_FRAMES,
-                                          gAudio.readPos, volQ15, period, kPeriodFrames);
-            const uint32_t startIdx = (uint32_t)(gAudio.readPos % NATIVE_IOA2_RING_FRAMES);
-            const uint32_t head = (NATIVE_IOA2_RING_FRAMES - startIdx < kPeriodFrames)
-                                  ? (NATIVE_IOA2_RING_FRAMES - startIdx) : kPeriodFrames;
-            memset(const_cast<int16_t *>(ring) + startIdx * ringCh, 0, head * ringCh * sizeof(int16_t));
-            if (head < kPeriodFrames)
-                memset(const_cast<int16_t *>(ring), 0, (kPeriodFrames - head) * ringCh * sizeof(int16_t));
-        }
-        gAudio.readPos += kPeriodFrames;
+    const uint32_t route = gAudio.activeRoute;
+    const int16_t *ring = gAudio.ioa2
+                          ? ((route == NATIVE_IOA2_ROUTE_RECEIVER) ? gAudio.ioa2->receiver_ring : gAudio.ioa2->speaker_ring)
+                          : nullptr;
+    const uint32_t ringCh = (route == NATIVE_IOA2_ROUTE_RECEIVER) ? 1u : kChannels;
+    const uint32_t vol = gAudio.ioa2
+                         ? ((route == NATIVE_IOA2_ROUTE_RECEIVER)
+                            ? __atomic_load_n(&gAudio.ioa2->receiver_volume, __ATOMIC_RELAXED)
+                            : __atomic_load_n(&gAudio.ioa2->speaker_volume, __ATOMIC_RELAXED))
+                         : 0u;
+    const uint32_t volQ15 = gAudio.ioa2 ? native_ioa2_volume_q15(vol) : 0u;
+    qcom_fuxi_audio_render_period(&gAudio.rt, ring, ringCh, NATIVE_IOA2_RING_FRAMES,
+                                  gAudio.readPos, volQ15, period, kPeriodFrames);
+    if (ring && qcom_fuxi_audio_get_voice_phase(&gAudio.rt) == VOICE_PHASE_IDLE) {
+        const uint32_t startIdx = (uint32_t)(gAudio.readPos % NATIVE_IOA2_RING_FRAMES);
+        const uint32_t head = (NATIVE_IOA2_RING_FRAMES - startIdx < kPeriodFrames)
+                              ? (NATIVE_IOA2_RING_FRAMES - startIdx) : kPeriodFrames;
+        memset(const_cast<int16_t *>(ring) + startIdx * ringCh, 0, head * ringCh * sizeof(int16_t));
+        if (head < kPeriodFrames)
+            memset(const_cast<int16_t *>(ring), 0, (kPeriodFrames - head) * ringCh * sizeof(int16_t));
     }
+    if (gAudio.ioa2) gAudio.readPos += kPeriodFrames;
 
     copyToDevice(dst, period, kPeriodBytes);
     cacheClean(const_cast<const uint8_t *>(gAudio.bufferVa + slot * kPeriodBytes), kPeriodBytes);
@@ -623,7 +657,7 @@ void startInput() {
 void stopInput() {
     if (!gAudio.capturing) return;
     gAudio.capturing = false;
-    __atomic_store_n(&sheng_audio_mic_active, 0u, __ATOMIC_RELEASE);
+    if (!gAudio.rt.mic_hw_enabled) __atomic_store_n(&sheng_audio_mic_active, 0u, __ATOMIC_RELEASE);
     uint8_t b[GPR_MAX_PACKET];
     for (uint32_t sg : kMicDown) command(ar_graph_command(b, sizeof b, kPort, ++gAudio.token, AR_OP_GRAPH_STOP, sg), b, AR_OP_GRAPH_STOP);
     native_audio_stats[14] = native_audio_stats[14] + (1 << 24);
@@ -668,8 +702,7 @@ void handle(const ArAnswer &a) {
 }
 
 void onEndpointActive(void *, uint32_t epMask, bool running) {
-    (void)qcom_fuxi_audio_on_endpoint_active(&gAudio.rt, epMask, running);
-    wakeLoop();
+    (void)qcom_fuxi_audio_post_endpoint_active(&gAudio.rt, epMask, running);
 }
 
 // ---- WCD9385 TX SoundWire Microphone Bring-up ----
@@ -846,8 +879,9 @@ bool micBringUp() {
     }
     wr32(slew.va, (uint32_t)(kLpassSlew & 0xfff), sv);
     micStage(5);
-    Region va, tx;
-    if (!mapRegion(kVaMacro, 0x1000, va) || !mapRegion(kTxMacro, 0x1000, tx)) { micFail(5); return false; }
+    Region va;
+    if (!mapRegion(kVaMacro, 0x1000, va) || (!gAudio.txMacro.va && !mapRegion(kTxMacro, 0x1000, gAudio.txMacro))) { micFail(5); return false; }
+    Region &tx = gAudio.txMacro;
     wr32(va.va, 0x0, rd32(va.va, 0x0) | 1);
     wr32(va.va, 0x4, rd32(va.va, 0x4) | 3);
     wr32(va.va, 0x4, (rd32(va.va, 0x4) & ~2u) | 1);
@@ -1024,18 +1058,24 @@ void serve() {
             const bool spk = __atomic_load_n(&gAudio.ioa2->speaker_running, __ATOMIC_ACQUIRE) != 0;
             const bool rcv = __atomic_load_n(&gAudio.ioa2->receiver_running, __ATOMIC_ACQUIRE) != 0;
             const bool mic = __atomic_load_n(&gAudio.ioa2->mic_running, __ATOMIC_ACQUIRE) != 0;
-            if (spk || rcv) {
-                const uint32_t wantRoute = rcv ? NATIVE_IOA2_ROUTE_RECEIVER : NATIVE_IOA2_ROUTE_SPEAKER;
+            QcomFuxiAudioPlan plan;
+            (void)qcom_fuxi_audio_step(&gAudio.rt, spk, rcv, mic, &plan);
+            if (plan.want_pcm_output) {
+                const uint32_t wantRoute = (plan.pcm_output_route == QCOM_CS35L41_ROUTE_EARPIECE_HANDSET)
+                                           ? NATIVE_IOA2_ROUTE_RECEIVER
+                                           : NATIVE_IOA2_ROUTE_SPEAKER;
                 gAudio.stopAsked = 0;
                 startOutput(wantRoute);
+            } else if (plan.voice_vcpm_active) {
+                gAudio.stopAsked = 0;
             } else if (gAudio.running && !gAudio.stopAsked) {
                 gAudio.stopAsked = nowMs();
             } else if (gAudio.running && nowMs() - gAudio.stopAsked >= kKeepMs) {
                 gAudio.stopAsked = 0;
                 stopOutput();
             }
-            if (mic && !gAudio.capturing) startInput();
-            if (!mic && gAudio.capturing) stopInput();
+            if (plan.want_pcm_input && !gAudio.capturing) startInput();
+            if (!plan.want_pcm_input && gAudio.capturing) stopInput();
             native_ioa2_audio_tick();
         }
         ArAnswer a;
@@ -1056,8 +1096,11 @@ void audioThread(void *, wait_result_t) {
     if (!setupBus()) { fail(31); return; }
     stage(40);
     if (!setupAmps()) { fail(40); return; }
-    const QcomFuxiAudioTransportOps rtOps = {rtGprSend, nullptr};
+    const QcomFuxiAudioTransportOps rtOps = {
+        rtGprSend, wcdMicSetPath, rtWakeLoop, rtPcmQuiesce, nullptr, nullptr
+    };
     (void)qcom_fuxi_audio_rt_init(&gAudio.rt, &gAudio.amps, &rtOps, nullptr, kPort);
+    (void)qcom_fuxi_audio_rt_set_external_pcm_graphs(&gAudio.rt, true);
     stage(50);
     static const ShengAdspClient client = {dspState, dspReceive};
     gAudio.channel = sheng_adsp_channel ? sheng_adsp_channel("adsp_apps", kIntentSize, kIntentCount, 0, &client, nullptr) : nullptr;
@@ -1079,28 +1122,22 @@ void audioThread(void *, wait_result_t) {
     serve();
 }
 
-// ---- QcomSdx70Baseband Voice Call Callbacks -> QcomFuxiAudioRt VCPM ----
+// ---- QcomSdx70Baseband Voice Call Callbacks -> QcomFuxiAudioRt VCPM (thread-safe queue) ----
 void voiceOnLocalRingback(void *, uint64_t, unsigned sub, bool active) {
     if (!gAudioPtr) return;
-    (void)qcom_fuxi_audio_voice_set_phase(&gAudio.rt,
-        active ? VOICE_PHASE_LOCAL_RINGBACK : VOICE_PHASE_IDLE, sub, gAudio.rt.voice_route);
-    wakeLoop();
+    (void)qcom_fuxi_audio_post_voice_local_ringback(&gAudio.rt, sub, active);
 }
 void voiceOnEarlyMedia(void *, uint64_t, unsigned sub, uint32_t, bool active) {
     if (!gAudioPtr) return;
-    (void)qcom_fuxi_audio_voice_set_phase(&gAudio.rt,
-        active ? VOICE_PHASE_EARLY_MEDIA : VOICE_PHASE_IDLE, sub, gAudio.rt.voice_route);
-    wakeLoop();
+    (void)qcom_fuxi_audio_post_voice_early_media(&gAudio.rt, sub, active);
 }
 void voiceOnCallGrant(void *, uint64_t, unsigned sub, uint32_t) {
     if (!gAudioPtr) return;
-    (void)qcom_fuxi_audio_voice_set_phase(&gAudio.rt, VOICE_PHASE_DUPLEX, sub, gAudio.rt.voice_route);
-    wakeLoop();
+    (void)qcom_fuxi_audio_post_voice_call_grant(&gAudio.rt, sub);
 }
 void voiceOnCallEnd(void *) {
     if (!gAudioPtr) return;
-    (void)qcom_fuxi_audio_voice_set_phase(&gAudio.rt, VOICE_PHASE_IDLE, 0u, QCOM_VOICE_ROUTE_HANDSET);
-    wakeLoop();
+    (void)qcom_fuxi_audio_post_voice_call_end(&gAudio.rt);
 }
 const struct qcom_sdx70_voice_callbacks kVoiceCallbacks = {
     .context = nullptr,
