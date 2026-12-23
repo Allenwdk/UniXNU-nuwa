@@ -1,99 +1,27 @@
 # Device agent guide
 
-This repository owns the board DTS, peripheral wiring, component selections,
-firmware inputs, partition layout, and packaging.
+This repository owns the Xiaomi 13 (`fuxi`, SM8550) board DTS, peripheral wiring,
+component selections, firmware manifests, partition layout, kernel driver wiring,
+and packaging for `ios-27.0.1-24A446-v57ap`.
 
 ## Read first
-
-Read this README and the following UniXNU documentation before changing the port:
 
 | Task | Required reading |
 | --- | --- |
 | Every port | [Porting](https://unixnu.com/porting/), [device repository](https://unixnu.com/porting/device-repository), [component catalog](https://unixnu.com/reference/components), UniXNU `components.toml` |
-| Hardware | [Device tree](https://unixnu.com/porting/device-tree), [matching](https://unixnu.com/drivers/device-tree-matching), selected SoC README, AGENTS, soc.toml and DTSI |
-| Component | Its site page, README, catalog build command, dependencies and source |
-| Kernel | [Source and patches](https://unixnu.com/xnu/source-and-patches), [patch reference](https://unixnu.com/xnu/patch-reference), selected OS profile |
+| Hardware | [Device tree](https://unixnu.com/porting/device-tree), [matching](https://unixnu.com/drivers/device-tree-matching), `UniXNU-sm8550-common` `soc.toml` and DTSI |
+| Kernel | [Source and patches](https://unixnu.com/xnu/source-and-patches), [patch reference](https://unixnu.com/xnu/patch-reference), `os-profiles/ios-27.0.1-24A446-v57ap/profile.toml` |
 | Images | [Prelink](https://unixnu.com/concepts/prelink), [payload](https://unixnu.com/concepts/payload), [UEFI](https://unixnu.com/porting/uefi-firmware) |
-| Verification | [Building](https://unixnu.com/building), [bring-up](https://unixnu.com/porting/bring-up) |
-| Migration | [Migration](https://unixnu.com/porting/migration) |
+| Verification | [Building](https://unixnu.com/building), [bring-up](https://unixnu.com/porting/bring-up), [records](https://unixnu.com/porting/records) |
 
-## Work
+## Architecture invariants (`fuxi`)
 
-Search the catalog and inspect existing component interfaces before adding code.
-Match hardware scope, OS ABI, and board dependencies. Shared SoC resources and
-operations belong in the selected SoC repository. Reusable drivers and libraries
-belong in their component repositories. Use canonical component IDs and preserve
-runtime identifiers recorded in the catalog.
-
-Replace every `REQUIRED_` value, set the board name and firmware paths, and select
-the complete dependency set. Verify memory ranges, CPU affinities, interrupts,
-firmware hashes, and partition geometry from board evidence. Set `example = false`
-after completing the inputs. Pin the SoC commit and inspect resolved profiles.
-
-Build with the packaging script from the device repository; every value it needs
-comes from board.toml ([package], [os_overrides], the sections the steps read):
-
-```sh
-scripts/package.sh --check --os <profile>              # deps, preflight, patches; stops before building
-scripts/package.sh --os <profile> --uefi ../uefi-example
-```
-
-The platform seed (`UNIXNU_UNIQUE_CHIP_ID`) and the firmware checkout are not in
-any repository. `.github/workflows/package.yml` runs the same script on a macOS
-runner: run it in a fork, set the seed as the fork's secret, download the images,
-then delete the run.
-
-For a Mu-Silicium initrd payload, include `UniXNURamDiskDxe`, DiskIoDxe and
-FAT support in the firmware DSC and FDF. Follow
-[required firmware integration](https://unixnu.com/porting/uefi-firmware#required-integration)
-before building the firmware and boot image.
-
-Record commands, revisions, output paths, results, and unresolved inputs.
-Report hardware boot, storage, display, input, and GPU results separately.
-Finish both new ports and migrations with the same
-[repository checklist](https://unixnu.com/porting/device-repository#completion).
-Follow [publication](https://unixnu.com/porting/device-repository#publish), add
-the `unixnu` GitHub topic, and update the device revision in UniXNU's
-`devices.toml`. Keep this README concise.
-
-## Porting record
-
-Read the device's `porting.toml` and the
-[record guide](https://unixnu.com/porting/records) before implementation.
-For storage, also read the [UFS guide](https://unixnu.com/porting/ufs).
-Update each affected area's findings or evidence with its code change.
-The documentation site renders this same record. Follow its schema and
-completion levels for both maintainer and agent work.
-
-## Local builds and boot diagnosis
-
-Copy `unixnu.example.toml` to `unixnu.local.toml` in the main checkout and fill
-in device inputs using the [configuration reference](https://unixnu.com/reference/configuration#local-build-inputs).
-Read [boot arguments](https://unixnu.com/xnu/boot-arguments#apply-arguments)
-before changing the command line. Rebuild the payload and boot image after
-argument changes. Use the [green-bar diagnosis](https://unixnu.com/guide/debugging#green-bar)
-for stalls at loader handoff. Record the last confirmed stage and relevant logs.
-
-## Hardware adaptation
-
-Follow [Port a device](https://unixnu.com/porting/) in order. Read the
-[driver adaptation checklist](https://unixnu.com/porting/drivers) before selecting
-components. Follow each subsystem guide for board inputs, implementation paths,
-archive integration and expected results. Include board-package services such as
-brightness, buttons, Wi-Fi, DSP, battery and CPU frequency in the porting record.
-
-## Packaging & CI pitfalls (fuxi)
-
-Always run `python3 scripts/pre-push-check.py` after committing and before pushing. Keep these CI-verified constraints in mind:
-
-1. **Coupled `bsd/kern/kern_exec.c` XNU patches**: `zzyb-native-cryptex-os-view` → `fuxi-staged-apps-union` → `fuxi-wifi-launchd-cache` → `fuxi-audio-hal-mount` → `fuxi-bluetooth-runtime` → `fuxi-appsync-runtime` patch adjacent context around `native_ls_store_drop()` / `native_gpu_addon_prepare()`. Whenever any patch in this chain changes, verify sequential `git apply` across the entire chain (now enforced automatically by `pre-push-check.py`).
-2. **Audio HAL iOS SDK headers (`hal/ShengAudioPlugIn.c`)**: `scripts/build-audio-hal.py` compiles for `arm64e-apple-ios27.0` with `-Wall -Wextra -Werror` using macOS SDK `<CoreAudio/AudioServerPlugIn.h>` / `AudioHardwareBase.h`. Selectors not declared in `AudioHardwareBase.h` (such as `kAudioDevicePropertyDataSource*`, `'cfsz'`, `'fsz#'`) must use local `kSheng*` FourCC enums instead of macOS-only macros.
-3. **Prelink `__DATA` segment budget (`Native __DATA overlaps a retained segment`)**: Avoid large static global arrays or buffers in `package/` and XNU patches; allocate dynamically (`IOMalloc` / `kalloc_data`) or keep static state compact.
-4. **Boot image & boot-args limits**: Xiaomi 13 `boot_a`/`boot_b` is 192 MiB, so keep `[payload].size_mib <= 185` (~188 MiB `boot.img`) and `kernel_args < 1000` bytes (with `vermeer-root-partition=unixnu` and `[userdata].first_lba >= 87630592`).
-5. **Porting record area coverage**: `porting-record.py check` requires updating `findings` in every area whose `paths` match touched files (note `package/GpuPowerProbe.cpp` matches `gpu`, `power`, and `diagnostics`; `package/AudioProbe.cpp` matches `audio` and `diagnostics`; `patches/**` matches `packaging`).
-6. **GitHub Actions workflow caching**: Never use `hashFiles()` on directories containing Cargo target trees (hits the 120 s Actions timeout); use explicit shell existence checks or narrow source paths in cache keys. Use `usb_debug = true` in `package.yml` when COM3 serial logging is needed; default builds use native USB (`usb=1`).
-7. **LaunchServices `.csstore` persistence depends on unique deterministic `bindfs` volume identity**: `patches/xnu/fuxi-bindfs-vol-uuid.patch` assigns each boot `bindfs` mount a deterministic `f_fsid` (keyed by `(f_mntonname, f_mntfromname)`) and unique RFC 4122 `ATTR_VOL_UUID` (with `/private/preboot` and `/private/preboot/Cryptexes/*` sharing one derived Preboot UUID) so `lsd` resolves `/System/Library/CoreServices/SpringBoard.app` and `/Applications` across reboots without colliding with APFS Data/OS UUIDs. `native_ls_store_drop()` in `patches/xnu/fuxi-staged-apps-union.patch` drops stale `.csstore` files once per schema version via `/private/var/ngpu/ls-store-v2` (override with boot-arg `ls-drop=1`); if the `bindfs` UUID/fsid derivation changes, bump the marker version so stale stores are rebuilt cleanly once.
-8. **XnuPrelink `RELEASE` LTO reference leaf-function tolerance**: `build-fileset-release-reference.py --lto` compiles a `KERNEL_CONFIGS=RELEASE` comparison kernel to match Apple's RELEASE kernelcache by instruction count (`abs(orig - ref) <= 2` for leaf functions via `reference-order` in `fileset_match.py`). Modifying inlined hot-path XNU helpers (such as `speculative_timebase` / `nonspeculative_timebase`) unconditionally inflates leaf callers like `_clock_interval_to_deadline` (`0xfffffe000ab843a4`) past the 2-instruction tolerance and causes `prelink regression: stubbed com.apple.driver.AppleARMPlatform`. Guard hot-path board XNU patches with `#if DEVELOPMENT || DEBUG` so the `RELEASE` reference kernel stays bit-identical to upstream while the booted `DEVELOPMENT_ARM64_BCM2837` kernel compiles the full runtime patch.
-9. **Prelink `__TEXT` segment budget (`Native __TEXT overlaps a retained segment`)**: Keep large board-compiled C/C++ archives (Wi-Fi `ath12k`, `QcomIris`, `QcaBluetooth`, `Adreno740` kits, `FuxiTouchHid` sensor/GNSS/camera units) built with `-Oz` so combined native `__TEXT` stays within the V57AP fileset gap.
-10. **GitHub Actions Secret 48 KiB limit (`FUXI_SENSORS_PACK_B64`)**: Raw `SSCPACK1` `pack.bin` (~182 KiB) exceeds GitHub Secrets' 48 KiB limit when base64-encoded directly; `.github/workflows/package.yml` auto-detects gzip magic (`1f 8b`) after base64 decoding, so store `gzip -9` + `base64` (~12 KiB) in `FUXI_SENSORS_PACK_B64`.
-11. **Mach-O scanner on Unicorn guest blobs**: `build-boot-runtime.py` scans staged runtime trees for Mach-O files to codesign/trustcache. Store foreign x86-64 guest blobs (such as `AOSKit_x86_64`) compressed as `.zlib` (`.zlib` suffix, decompressed in memory by `fuxi-sapd`) rather than raw Mach-O binaries.
+1. **All submodules & feeds live under `https://github.com/UniXNU/`** (`feeds.toml`, `.gitmodules`, `.github/workflows/package.yml`).
+2. **16 KiB CPU + 4 KiB GPU hybrid**: keep `board.toml [arch].page_size = 16384`, `CONFIG_XNU_ARM64_16K_PAGES=y`, `CONFIG_XNU_NATIVE_CS_HASH_CACHE=n`, and `--pagesize 16384` for all runtime/trustcache signing.
+3. **Pure-kernel drivers**: Audio + Haptics (`NativeIOA2Audio` + `QcomCs35l41Audio` + `QcomPmicHaptics`), Camera + Virtual UVC (`FuxiCamera` + `FuxiVirtualUvc` + `QcomPmicFlash`), Sensors + Proximity (`QcomQshSensors`), Display (`QcomDsiDcsDisplay`, locked 120 Hz, `vsync=120 vsync-fixed=1`, ProMotion disabled), Video (`QcomIris` with `-DQCOM_IRIS_ENABLE_ENCODER=1 -DQCOM_IRIS_HEAP_TABLES=1`), Baseband (`QcomSdx70Baseband` + `ModemProbe.cpp`), and `NativeMetal` (`gpu_backend = "native"`).
+4. **12+256 GB LUN 0 `userdata` & OOBE skip**: `[userdata]` targets LUN 0 `userdata` (`first_lba = 3110976`, `last_lba = 62165000`, `lba_bytes = 4096`) via upstream `UniXNU/ShengUfs`; persistent Data (`data_gib = 195`) uses `skip_setup = true` (`--skip-setup`).
+5. **Boot image, cmdline, and fileset budgets**:
+   - Keep `boot.img <= 192 MiB` (`max_image_bytes = 201326592`) and `board.toml` `kernel_args < 1000` bytes (move always-on switches to `PE_builtin_boot_args[]` in `package/BootWatchdogPolicy.c`).
+   - Build board kernel archives with `-Oz` to stay inside the V57AP `__TEXT_EXEC` gap; avoid large static arrays in `__DATA`.
+   - Guard hot-path board XNU patches with `#if DEVELOPMENT || DEBUG` so the `RELEASE` LTO reference kernel keeps leaf instruction counts within XnuPrelink tolerance.
+6. **Pre-push gate**: always run `python3 scripts/pre-push-check.py` and keep `porting.toml` updated for every changed subsystem area.
