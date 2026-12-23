@@ -253,6 +253,7 @@ void sheng_qrtr_start(void)
 /* fuxi (UniXNU-fuxi): the rest of our ShengQrtr API, used by AdspProbe and AudioProbe */
 const QcomQrtr *fuxi_qrtr(void) {return &gQrtr;}
 QcomQrtr *sheng_qrtr_get(void) { return &gQrtr; }
+QcomQrtr *qcom_qsh_qrtr_get(void) { return &gQrtr; }
 void sheng_qrtr_lookup(uint32_t service) { (void)service; }
 void sheng_qrtr_pd_query(const char *path) { (void)path; }
 void sheng_qrtr_dump_remote(void) {}

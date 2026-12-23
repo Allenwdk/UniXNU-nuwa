@@ -331,7 +331,7 @@ native_adreno = os.environ.get('XNU_NATIVE_ADRENO', '0') == '1'
 adreno_stubs = '' if native_adreno else '''
 // Strong stubs for optional GPU/trace weak imports referenced by NativeLegacyDisplay.cpp when
 // CONFIG_XNU_NATIVE_ADRENO is disabled so the arm64e chained-fixup link emits zero unresolved weak imports.
-extern "C" volatile uint32_t native_adreno_method_stats[20][4];
+extern "C" volatile uint32_t native_adreno_method_stats[22][4];
 extern "C" uint32_t native_adreno_submit_count(void) {return 0;}
 extern "C" volatile uint64_t native_adreno_fence_wake[8];
 extern "C" bool native_adreno_fences(uint32_t *,uint32_t *) {return false;}

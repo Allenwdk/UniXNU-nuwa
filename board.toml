@@ -142,6 +142,7 @@ loader = "firmware"
 title = "UniXNU"
 panic_screen = true
 skip_setup_tool = "scripts/seed-data-skip-setup.py"
+skip_setup_args = ["--build=24A446"]
 root_policies = "{tree}/build/sheng-source-storage/root-policies.bin"
 text_fixups = [
   # V57AP (iPhone 17) QuartzCore -[CASecureIndicatorLayer _copyRenderLayer:layerFlags:commitFlags:]
