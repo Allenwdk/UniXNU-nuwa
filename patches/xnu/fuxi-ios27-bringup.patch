@@ -96,7 +96,7 @@ diff --git a/bsd/kern/kern_newsysctl.c b/bsd/kern/kern_newsysctl.c
 index 20d071c..7b0e929 100644
 --- a/bsd/kern/kern_newsysctl.c
 +++ b/bsd/kern/kern_newsysctl.c
-@@ -1920,7 +1920,13 @@ found:
+@@ -1920,7 +1920,15 @@ found:
  	lck_rw_done(&sysctl_geometry_lock);
  
  #if CONFIG_MACF
@@ -107,7 +107,9 @@ index 20d071c..7b0e929 100644
 +	 * sandbox refuses the read, and a page size of -1 refused every IOSurface it was to draw into.
 +	 */
 +	const bool page_size_read = namelen == 2 && name[0] == CTL_HW && name[1] == HW_PAGESIZE && req->newptr == USER_ADDR_NULL;
-+	if (!from_kernel && !page_size_read) {
++	const bool ubwc_mode_read = req->newptr == USER_ADDR_NULL && namestring != NULL &&
++	    strcmp(namestring, "hw.unixnu_dpu_ubwc_scanout") == 0;
++	if (!from_kernel && !page_size_read && !ubwc_mode_read) {
  		error = mac_system_check_sysctlbyname(kauth_cred_get(),
  		    namestring,
  		    name,
@@ -1218,4 +1220,44 @@ index b12c67b..10454e8 100644
 +
  #define BCM2837
  #define ARM_ARCH_TIMER
+ 
+diff --git a/pexpert/gen/bootargs.c b/pexpert/gen/bootargs.c
+index 1ef8caa..36275ba 100644
+--- a/pexpert/gen/bootargs.c
++++ b/pexpert/gen/bootargs.c
+@@ -188,13 +188,23 @@ gotit:
+ 	return arg_found;
+ }
+ 
++/*
++ * UniXNU: boot arguments a board builds into its kernel, the switches it always sets, so the boot
++ * loader's command line (DarwinBoot keeps at most 1023 bytes) carries only what changes between
++ * boots. An argument on the command line wins; one absent from it is looked up here (a switch the
++ * board sets is turned off with name=0 on the command line). A board that defines none gets this
++ * empty one.
++ */
++__attribute__((weak)) char PE_builtin_boot_args[] = "";
++
+ boolean_t
+ PE_parse_boot_argn(
+ 	const char      *arg_string,
+ 	void            *arg_ptr,
+ 	int                     max_len)
+ {
+-	return PE_parse_boot_argn_internal(PE_boot_args(), arg_string, arg_ptr, max_len, FALSE);
++	return PE_parse_boot_argn_internal(PE_boot_args(), arg_string, arg_ptr, max_len, FALSE) ||
++	       PE_parse_boot_argn_internal(PE_builtin_boot_args, arg_string, arg_ptr, max_len, FALSE);
+ }
+ 
+ boolean_t
+@@ -214,7 +224,8 @@ PE_parse_boot_arg_str(
+ 	char            *arg_ptr,
+ 	int                     strlen)
+ {
+-	return PE_parse_boot_argn_internal(PE_boot_args(), arg_string, arg_ptr, strlen, TRUE);
++	return PE_parse_boot_argn_internal(PE_boot_args(), arg_string, arg_ptr, strlen, TRUE) ||
++	       PE_parse_boot_argn_internal(PE_builtin_boot_args, arg_string, arg_ptr, strlen, TRUE);
+ }
+ 
+ #if defined(CONFIG_XNUPOST)
  

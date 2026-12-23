@@ -11,7 +11,7 @@
 +volatile int native_appsync_sb_status = -1;
  static void
  native_gpu_addon_prepare(proc_t p, user_addr_t scratch)
-@@ -8806,8 +8810,48 @@
+@@ -8806,8 +8810,55 @@
  			native_gpu_addon_mount(p, scratch, 0x600, bt_bin_source, sizeof(bt_bin_source),
  			    bt_bin_point, sizeof(bt_bin_point), "/usr/sbin/notifyd", "/usr/sbin/QcaBluetooth.runtime", &bt_bin_stage, &bt_bin_status);
  		}
@@ -47,9 +47,16 @@
 +			    "com.apple.MobileInstallationHelperService.xpc/Info.plist",
 +			    "/System/Library/PrivateFrameworks/MobileInstallation.framework/XPCServices/"
 +			    "com.apple.MobileInstallationHelperService.xpc/UniXNUAppSync.runtime", &as_helper_stage, &as_helper_status);
-+			native_gpu_addon_mount(p, scratch, 0x600, as_sb_source, sizeof(as_sb_source),
-+			    as_sb_point, sizeof(as_sb_point), "/System/Library/CoreServices/SystemVersion.plist",
-+			    "/System/Library/CoreServices/SpringBoard.app/UniXNUAppSync.runtime", &as_sb_stage, &as_sb_status);
++			/* Gate SpringBoard overlay on appsync-sb=1 (default 0): on V57AP 24A446 mounting
++			 * re-signed SpringBoard.app over /System/Library/CoreServices caused lsd to miss
++			 * com.apple.springboard (_systemAppInfo == nil). installd/helper/dylib stay active. */
++			uint32_t appsync_sb = 0;
++			PE_parse_boot_argn("appsync-sb", &appsync_sb, sizeof(appsync_sb));
++			if (appsync_sb == 1) {
++				native_gpu_addon_mount(p, scratch, 0x600, as_sb_source, sizeof(as_sb_source),
++				    as_sb_point, sizeof(as_sb_point), "/System/Library/CoreServices/SystemVersion.plist",
++				    "/System/Library/CoreServices/SpringBoard.app/UniXNUAppSync.runtime", &as_sb_stage, &as_sb_status);
++			}
 +			native_appsync_sb_stage = as_sb_stage;
 +			native_appsync_sb_status = as_sb_status;
 +			printf("[appsync-runtime] installd=%d/%d helper=%d/%d SpringBoard=%d/%d\n",

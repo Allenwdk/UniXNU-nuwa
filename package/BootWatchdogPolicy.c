@@ -50,14 +50,15 @@ char PE_builtin_boot_args[] =
     "sched_preemption_disable_debug_mode=0 interrupt-masked-debug-mode=0 validation_disables=0x11040 "
     "timebase-user=1 cs-lazy=1 armcpu-edge=1 boot-payload-release=1 "
     "thermal=1 thermal-ms=100 thermal-level=1 cpufreq-boost=1 board-clock=7 gpu-pool=0 "
-    "platform-sleep=1 gop-timed-present=1 kernel_stack_pages=2 "
+    "platform-sleep=1 gop-timed-present=1 kernel_stack_pages=2 acm_fastsim=1 "
+    "exec-env=iconservicesagent:CI_ENABLE_MPS=0 ci-mps=0 "
     "gpu-owned-coherent=1 disable-watchdogd=1 offline-legacy-cpu-present=1 sheng-video=1 "
     "vm_compressor=2 lite=1 no-lc=1 jetsam-min-mb=256 "
     "ios-auth-compat=1 ios-store-compat=1 unixnu-fp-pager=1 thid_should_crash=0 "
     "disable-jobs=com.apple.ReportMemoryException "
     "vmm-hide=adid,fairplayd,fairplaydeviceidentityd,akd,corebrightnessd,apsd,"
     "identityservicesd,imagent,AirPlayXPCHelper,AirPlayUIAgent,sharingd,rapportd,"
-    "ControlCenter,wifip2pd,Weather,WeatherWidget";
+    "ControlCenter,wifip2pd,Weather,WeatherWidget,backboardd";
 
 static char policy[6144], jobs[256], enable_jobs[256];
 volatile int sheng_watchdog_policy_status = -1;

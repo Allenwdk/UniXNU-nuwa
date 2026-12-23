@@ -64,9 +64,11 @@ struct Bluetooth {
     uint64_t rx_sequence;
     uint32_t pending,rx_wake,power_request,started;
     uint32_t awdl_coex_want,awdl_coex_applied;
+    volatile uint32_t sleep_requested,sleep_seq,sleep_acked;
     unsigned log,baud;
     uint8_t address[6];
     bool resources,powered,gated,clocked,serial_irq,wake_irq,service,initializing,loopback;
+    bool sleep_quiesced,sleep_gated_by_us;
     uint8_t loop_rx[16];unsigned loop_length;
 } bt;
 constexpr unsigned kRx=79,kBtEnable=81,kSwCtrl=82;
@@ -437,6 +439,40 @@ void powerResult(bool enabled,int error) {
     printf("[bluetooth] power=%u result=%d baud=%u\n",enabled,error,info.baud);
     if(error && bt.geni.error)printf("[bluetooth uart] error=%d irq=%x/%x/%x/%x\n",bt.geni.error,bt.geni.fault_irq[0],bt.geni.fault_irq[1],bt.geni.fault_irq[2],bt.geni.fault_irq[3]);
 }
+void sleepQuiesceOnWorker() {
+    if (!bt.sleep_quiesced) {
+        if (bt.powered) {
+            if (!bt.gated) {
+                int ce = clockVote(nullptr, false);
+                if (ce == 0) {
+                    bt.sleep_gated_by_us = true;
+                } else {
+                    // Fallback if IBS clockVote raced with active traffic: force UART14 DMA quiesce before platform sleep.
+                    if (bt.geni.state == QBT_GENI_RUN) (void)quiesce();
+                    irqMask(nullptr, true);
+                    uwr(nullptr, 0x2ac, 0x80000001u);
+                    if (bt.clocked && serialClock(false)) bt.gated = true;
+                    bt.sleep_gated_by_us = true;
+                }
+            } else {
+                bt.sleep_gated_by_us = false;
+            }
+        }
+        bt.sleep_quiesced = true;
+    }
+    __atomic_store_n(&bt.sleep_acked, __atomic_load_n(&bt.sleep_seq, __ATOMIC_ACQUIRE), __ATOMIC_RELEASE);
+}
+void sleepResumeOnWorker() {
+    if (!bt.sleep_quiesced) return;
+    bt.sleep_quiesced = false;
+    if (!bt.powered) {bt.sleep_gated_by_us = false; return;}
+    if (bt.sleep_gated_by_us) {
+        bt.sleep_gated_by_us = false;
+        if (bt.gated) (void)clockVote(nullptr, true);
+        else if (bt.geni.state == QBT_GENI_STOPPED) (void)qbt_geni_resume(&bt.geni);
+        irqMask(nullptr, false);
+    }
+}
 void worker(void *,wait_result_t) {
     thread_set_thread_name(current_thread(),"bluetooth");
     struct qbt_platform ops={nullptr,allocate,release,nowNs,writeUart,drained,setRate,flow,clockVote,pump,waitUntil,nativeRx,firmware,firmwarePut,log,nullptr};
@@ -463,6 +499,12 @@ void worker(void *,wait_result_t) {
     e=powerOn();if(e)(void)powerOff();powerResult(true,e);
     uint64_t health=nowNs(nullptr)+1000000000ULL,closeAt=0;
     for(;;) {
+        if (__atomic_load_n(&bt.sleep_requested, __ATOMIC_ACQUIRE)) {
+            sleepQuiesceOnWorker();
+            waitUntil(nullptr, UINT64_MAX);
+            continue;
+        }
+        if (bt.sleep_quiesced) sleepResumeOnWorker();
         uint32_t command=__atomic_exchange_n(&bt.power_request,0u,__ATOMIC_ACQ_REL);
         if(command){e=command==1?powerOn():powerOff();if(e && command==1)(void)powerOff();powerResult(command==1,e);}
         if(bt.powered) {
@@ -521,7 +563,21 @@ extern "C" void sheng_bt_set_awdl_coex(int active) {
     __atomic_store_n(&bt.awdl_coex_want, active ? 1u : 0u, __ATOMIC_RELEASE);
     if (__atomic_load_n(&bt.started, __ATOMIC_ACQUIRE)) wake(nullptr);
 }
-extern "C" void sheng_bt_sleep_quiesce(void) {}
+extern "C" void sheng_bt_sleep_quiesce(void) {
+    if (!__atomic_load_n(&bt.started, __ATOMIC_ACQUIRE)) return;
+    const uint32_t already = __atomic_exchange_n(&bt.sleep_requested, 1u, __ATOMIC_ACQ_REL);
+    const uint32_t seq = already ? __atomic_load_n(&bt.sleep_seq, __ATOMIC_ACQUIRE)
+                                 : __atomic_add_fetch(&bt.sleep_seq, 1u, __ATOMIC_ACQ_REL);
+    wake(nullptr);
+    for (unsigned i = 0; i < 60u; ++i) {
+        if ((int32_t)(__atomic_load_n(&bt.sleep_acked, __ATOMIC_ACQUIRE) - seq) >= 0) break;
+        IOSleep(5);
+    }
+}
+extern "C" void sheng_bt_sleep_resume(void) {
+    __atomic_store_n(&bt.sleep_requested, 0u, __ATOMIC_RELEASE);
+    if (__atomic_load_n(&bt.started, __ATOMIC_ACQUIRE)) wake(nullptr);
+}
 struct proc;
 extern "C" {
 void proc_iterate(unsigned,int (*)(struct proc *,void *),void *,int (*)(struct proc *,void *),void *);

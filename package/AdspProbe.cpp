@@ -820,20 +820,34 @@ extern "C" {extern volatile int32_t native_qrtr_stats[16]; extern char native_qr
 static void fuxiAdspLog(void *, wait_result_t) {
     thread_set_thread_name(current_thread(), "fuxi-adsp-log");
     int32_t last[16] = {}, lastQ[16] = {}, lastB[16] = {}, lastR[10] = {};
-    char lastText[96] = "";
+    char lastText[96] = "", lastUnk[96] = "";
     for (unsigned tick = 0;; ++tick) {
         IOSleep(tick < 30 ? 2000 : 30000);
         int32_t a[16], q[16], b[16], r[10];
         for (unsigned i = 0; i < 16; ++i) {a[i] = native_adsp_stats[i]; q[i] = native_qrtr_stats[i]; b[i] = native_battery_stats[i];}
         for (unsigned i = 0; i < 10; ++i) r[i] = native_battery_raw[i];
-        bool changed = strncmp(lastText, native_adsp_text, sizeof lastText) != 0 || memcmp(lastR, r, sizeof r) != 0;
+        bool changed = strncmp(lastText, native_adsp_text, sizeof lastText) != 0 ||
+                       strncmp(lastUnk, gGlink.unknown_names, sizeof lastUnk) != 0 ||
+                       memcmp(lastR, r, sizeof r) != 0;
         for (unsigned i = 0; i < 16; ++i) if ((i != 2 && i != 9 && i != 10 && a[i] != last[i]) || (i > 4 && q[i] != lastQ[i]) ||
                                               (i < 14 && b[i] != lastB[i])) changed = true;
         if (!changed && tick % (tick < 30 ? 15 : 4)) continue;
         memcpy(last, a, sizeof a); memcpy(lastQ, q, sizeof q); memcpy(lastB, b, sizeof b); memcpy(lastR, r, sizeof r);
         strlcpy(lastText, native_adsp_text, sizeof lastText);
+        strlcpy(lastUnk, gGlink.unknown_names, sizeof lastUnk);
         printf("[fuxi-adsp] st %d err %d irq %d slave %#x items %#x qmp %#x drv %#x fw %dKiB ready %dms in %d out %d ch %#x unk %d scm %d/%d votes %#x \"%.80s\"\n",
                a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15], native_adsp_text);
+        if (gGlink.unknown_opens || gClientCount) {
+            printf("[fuxi-glink] unk=\"%.80s\" ch=%u:", gGlink.unknown_names, gClientCount);
+            for (unsigned i = 0; i < gClientCount; ++i) {
+                const auto &c = gClients[i];
+                const auto *gc = c.glink;
+                printf(" [%u]%s(%d/%d/%d/%d)", i, c.name,
+                       gc ? (int)gc->open_sent : -1, gc ? (int)gc->open_acked : -1,
+                       gc ? (int)gc->remote_open : -1, gc ? (int)gc->up : -1);
+            }
+            printf("\n");
+        }
         printf("[fuxi-qrtr] st %d in %d data %d bad %d out %d refused %d loc %d/%d node %d svcs %d up %d down %d unrouted %d \"%.60s\"\n",
                q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7], q[8], q[9], q[10], q[11], q[12], native_qrtr_text);
         printf("[fuxi-battery] st %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d | raw %d %d %d %d %d %d %d valid %#x %d %d\n",
