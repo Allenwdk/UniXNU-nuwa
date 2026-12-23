@@ -5,7 +5,7 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 index f8cb56a..298eaa6 100644
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -6955,6 +6955,222 @@ exec_extract_strings(struct image_params *imgp)
+@@ -6955,6 +6955,223 @@ exec_extract_strings(struct image_params *imgp)
  		imgp->ip_envc++;
  	}
  
@@ -172,8 +172,9 @@ index f8cb56a..298eaa6 100644
 +				bool already_present = false;
 +				for (const char *cur = imgp->ip_endargv; cur < imgp->ip_strendp;) {
 +					size_t slen = strlen(cur);
-+					if (strncmp(cur, prefix, key_len) == 0 &&
-+					    strstr(cur + key_len, want_lib) != NULL) {
++					if (slen >= key_len &&
++					    strncmp(cur, prefix, key_len) == 0 &&
++					    strnstr(cur + key_len, want_lib, slen - key_len) != NULL) {
 +						already_present = true;
 +						break;
 +					}
