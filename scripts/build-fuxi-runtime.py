@@ -329,6 +329,137 @@ def build_cellular_agent(device, work, pagesize):
     }
 
 
+_CACHE_SKIP_DIRS = {'.git', 'deps', 'out', 'target', '__pycache__', 'build', '.cache'}
+
+
+def _hash_path(h, base: Path, path: Path):
+    if path.is_file():
+        rel = path.relative_to(base).as_posix() if path != base else path.name
+        h.update(b'F\0' + rel.encode() + b'\0')
+        with path.open('rb') as f:
+            for chunk in iter(lambda: f.read(1 << 20), b''):
+                h.update(chunk)
+        h.update(b'\0')
+    elif path.is_dir():
+        for root, dirs, files in os.walk(path):
+            dirs[:] = sorted(d for d in dirs if d not in _CACHE_SKIP_DIRS)
+            root_p = Path(root)
+            for name in sorted(files):
+                if name.endswith('.pyc'):
+                    continue
+                fp = root_p / name
+                if fp.is_symlink() or not fp.is_file():
+                    continue
+                rel = fp.relative_to(base).as_posix()
+                h.update(b'F\0' + rel.encode() + b'\0')
+                with fp.open('rb') as f:
+                    for chunk in iter(lambda: f.read(1 << 20), b''):
+                        h.update(chunk)
+                h.update(b'\0')
+
+
+def _os_image_identity(os_image: str | None) -> dict | None:
+    if not os_image:
+        return None
+    p = Path(os_image)
+    if not p.is_file():
+        return {'path': str(p), 'missing': True}
+    sidecar = p.with_suffix(p.suffix + '.json')
+    if sidecar.is_file():
+        try:
+            meta = json.loads(sidecar.read_text())
+            if meta.get('size') == p.stat().st_size and meta.get('sha256'):
+                return {'member': meta.get('member'), 'size': meta['size'], 'sha256': meta['sha256']}
+        except Exception:
+            pass
+    st = p.stat()
+    return {'name': p.name, 'size': st.st_size, 'mtime_ns': st.st_mtime_ns}
+
+
+def _runtime_fingerprint(request: dict, device: Path, tree: Path, pagesize: int, data_gib: int, skip_setup: bool) -> str:
+    h = hashlib.sha256()
+    spec = {
+        'v': 1,
+        'target': request.get('target'),
+        'build': request.get('build'),
+        'page_size': pagesize,
+        'gpu_backend': request.get('gpu_backend', 'native'),
+        'gpu_addon_enabled': request.get('gpu_addon_enabled', True),
+        'apple_auth_compat': request.get('apple_auth_compat', True),
+        'cellular': request.get('cellular', True),
+        'bluetooth_tool': request.get('bluetooth_tool'),
+        'bluetooth_target': request.get('bluetooth_target'),
+        'bluetooth_component': request.get('bluetooth_component'),
+        'wifi_tool': request.get('wifi_tool'),
+        'wifi_target': request.get('wifi_target'),
+        'wifi_bin_prefix': request.get('wifi_bin_prefix'),
+        'appsync': request.get('appsync'),
+        'firmware_tools': request.get('firmware_tools', []),
+        'trust_modules': [
+            (Path(m).name, hashlib.sha256(Path(m).read_bytes()).hexdigest())
+            if Path(m).is_file() else (str(m), None)
+            for m in request.get('trust_modules', [])
+        ],
+        'launchd_job_environment': request.get('launchd_job_environment'),
+        'data_gib': data_gib,
+        'skip_setup': skip_setup,
+        'ios_air_cache': os.environ.get('UNIXNU_IOS_AIR_CACHE', '0'),
+        'enable_sapd': os.environ.get('UNIXNU_ENABLE_SAPD', '0'),
+        'os_image': _os_image_identity(request.get('os_image')),
+    }
+    h.update(json.dumps(spec, sort_keys=True).encode() + b'\0')
+
+    device_entries = [
+        device / 'scripts/build-fuxi-runtime.py',
+        device / 'scripts/build-wifi-userspace.py',
+        device / 'scripts/build-bluetooth-userspace.py',
+        device / 'scripts/build-appsync.py',
+        device / 'scripts/stage-video-firmware.py',
+        device / 'drivers/AppleAuthStore',
+        device / 'drivers/QcomSdx70Baseband/userspace',
+        device / 'drivers/QcomSdx70Baseband/commcenter',
+        device / 'drivers/Ath12kWifi/userspace',
+        device / 'drivers/Ath12kWifi/tools',
+        device / 'drivers/QcaBluetooth',
+        device / '.cache/firmware/fuxi/sensors-pack.bin',
+    ]
+    for entry in device_entries:
+        if entry.exists():
+            h.update(b'D\0' + entry.relative_to(device).as_posix().encode() + b'\0')
+            _hash_path(h, device, entry)
+
+    nm_raw = os.environ.get('UNIXNU_NATIVEMETAL_DIR') or os.environ.get('NATIVE_METAL_DIR')
+    nm_dir = Path(nm_raw) if nm_raw else (device.parent / 'NativeMetal')
+    if nm_dir.is_dir():
+        for name in ('Cargo.lock', 'Cargo.toml', 'build.rs', 'src', 'crates'):
+            entry = nm_dir / name
+            if entry.exists():
+                h.update(b'N\0' + name.encode() + b'\0')
+                _hash_path(h, nm_dir, entry)
+
+    for rel in (
+        'scripts/build-native-metal-plugin.py',
+        'scripts/make-gpu-addon.py',
+        'scripts/bundle-ipsw-trust.py',
+        'scripts/addon-add-dir.py',
+        'scripts/trust-append-module.py',
+        'scripts/make-data-seed.py',
+    ):
+        entry = tree / rel
+        if entry.is_file():
+            h.update(b'T\0' + rel.encode() + b'\0')
+            _hash_path(h, tree, entry)
+    return h.hexdigest()
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open('rb') as f:
+        for chunk in iter(lambda: f.read(1 << 20), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def main():
     global ROOT
     parser = argparse.ArgumentParser(description=__doc__)
@@ -350,6 +481,47 @@ def main():
     data_gib_env = os.environ.get('UNIXNU_DATA_GIB', '').strip()
     data_gib = int(data_gib_env) if data_gib_env else int(request.get('data_gib', 195))
     skip_setup = bool(request.get('skip_setup', True))
+
+    cache_file = out / 'runtime-cache.json'
+    cached_addon = out / 'gpuaddon.bin'
+    cached_trust = out / 'owner-trust.bundle'
+    cached_summary = out / 'gpuaddon.json'
+    use_cache = (
+        os.environ.get('UNIXNU_DISABLE_RUNTIME_CACHE') != '1'
+        and addon is None
+        and trust is None
+        and want_addon
+    )
+    fingerprint = _runtime_fingerprint(request, device, ROOT, pagesize, data_gib, skip_setup) if use_cache else None
+    if (
+        use_cache
+        and seed.is_file()
+        and cache_file.is_file()
+        and cached_addon.is_file()
+        and cached_trust.is_file()
+        and cached_summary.is_file()
+    ):
+        try:
+            meta = json.loads(cache_file.read_text())
+            if (
+                meta.get('fingerprint') == fingerprint
+                and meta.get('addon_sha256') == _sha256_file(cached_addon)
+                and meta.get('trust_sha256') == _sha256_file(cached_trust)
+            ):
+                (out / 'generated.json').write_text(json.dumps(dict(
+                    data_ramdisk=str(seed),
+                    gpu_addon=str(cached_addon),
+                    trust_cache=str(cached_trust),
+                ), indent=2) + '\n')
+                print(
+                    f'PASS: fuxi runtime cache HIT '
+                    f'({cached_addon.stat().st_size} B addon, '
+                    f'{meta.get("owner_cdhashes_count", 0)} owner CDHashes, '
+                    f'pagesize={pagesize}, fp={fingerprint[:12]})'
+                )
+                return
+        except Exception as exc:
+            print(f'NOTE: runtime cache check skipped: {exc}')
 
     with tempfile.TemporaryDirectory(prefix='fuxi-runtime-', dir=out) as td:
         work = Path(td)
@@ -568,6 +740,14 @@ def main():
             gpu_addon=str(addon) if addon else None,
             trust_cache=str(trust),
         ), indent=2) + '\n')
+        if use_cache and fingerprint and addon and trust and addon.is_file() and trust.is_file():
+            cache_file.write_text(json.dumps(dict(
+                fingerprint=fingerprint,
+                addon_bytes=summary['addon_bytes'],
+                addon_sha256=summary['addon_sha256'],
+                trust_sha256=_sha256_file(trust),
+                owner_cdhashes_count=len(hashes),
+            ), indent=2) + '\n')
         print(f'PASS: fuxi runtime ready ({summary["addon_bytes"]} B addon, {len(hashes)} owner CDHashes, pagesize={pagesize})')
 
 

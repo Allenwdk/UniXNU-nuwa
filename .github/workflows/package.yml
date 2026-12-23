@@ -134,6 +134,7 @@ jobs:
           CACHE_ROOT="${UNIXNU_CACHE_ROOT:-$HOME/unixnu-cache}"
           mkdir -p \
             "$CACHE_ROOT/out" \
+            "$CACHE_ROOT/ipsw" \
             "$CACHE_ROOT/firmware" \
             "$CACHE_ROOT/apple-auth-deps" \
             "$CACHE_ROOT/nativemetal-target" \
@@ -142,6 +143,11 @@ jobs:
             "$CACHE_ROOT/iris-deps" \
             device/.cache \
             UniXNU/.cache
+          if [ -d "$CACHE_ROOT/out/ipsw" ] && [ ! -L "$CACHE_ROOT/out/ipsw" ]; then
+            cp -rn "$CACHE_ROOT/out/ipsw/." "$CACHE_ROOT/ipsw/" 2>/dev/null || true
+            rm -rf "$CACHE_ROOT/out/ipsw"
+          fi
+          ln -sfn "$CACHE_ROOT/ipsw" "$CACHE_ROOT/out/ipsw"
           rm -rf UniXNU/out device/.cache/firmware UniXNU/.cache/apple-auth-deps NativeMetal/target uefi-fuxi/Build \
             device/drivers/Ath12kWifi/deps device/drivers/QcomIris/deps
           ln -s "$CACHE_ROOT/out" UniXNU/out
