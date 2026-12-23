@@ -127,26 +127,31 @@ def main() -> None:
     def fetch(index: int) -> int:
         begin = index * chunk_size
         end = min(size, begin + chunk_size)
-        for attempt in range(5):
+        for attempt in range(8):
             if stop.is_set():
                 raise RuntimeError('Download cancelled after another range failed')
             try:
                 started = time.monotonic()
+                last_progress = started
                 headers = {'Range': f'bytes={begin}-{end - 1}'}
                 if etag:
                     headers['If-Match'] = etag
                 request = urllib.request.Request(url, headers=headers)
                 digest = hashlib.sha256()
                 pos = begin
-                with urllib.request.urlopen(request, timeout=30) as resp:
+                with urllib.request.urlopen(request, timeout=45) as resp:
                     if resp.status != 206 or resp.headers.get('Content-Range') != f'bytes {begin}-{end - 1}/{size}':
                         raise RuntimeError('Range response does not match requested extent')
                     while pos < end:
-                        if time.monotonic() - started > 60:
-                            raise TimeoutError('Slow range exceeded 60-second budget')
+                        now = time.monotonic()
+                        if now - last_progress > 45:
+                            raise TimeoutError('Range stalled for over 45 seconds')
+                        if now - started > 300:
+                            raise TimeoutError('Slow range exceeded 300-second budget')
                         blob = resp.read1(min(256 * 1024, end - pos))
                         if not blob:
                             raise RuntimeError('Truncated range response')
+                        last_progress = time.monotonic()
                         digest.update(blob)
                         written = 0
                         while written < len(blob):
@@ -154,14 +159,14 @@ def main() -> None:
                         pos += len(blob)
                 with lock:
                     state['completed'][str(index)] = digest.hexdigest()
-                    if len(state['completed']) % 16 == 0 or len(state['completed']) >= count - 32:
+                    if len(state['completed']) % 4 == 0 or len(state['completed']) >= count - 32:
                         persist()
                 return end - begin
             except Exception:
-                if attempt == 4:
+                if attempt == 7:
                     stop.set()
                     raise
-                time.sleep(0.75 * (attempt + 1))
+                time.sleep(min(5.0, 0.75 * (attempt + 1)))
         return 0
 
     try:
