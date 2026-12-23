@@ -199,15 +199,60 @@ jobs:
               out.write('key=fuxi-data-seed-v1-' + hashlib.sha256(seed.encode()).hexdigest()[:16] + '\n')
           PY
 
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
+        id: firmware-cache
         with:
-          path: device/.cache/firmware/fuxi
-          key: fuxi-firmware-OS3.0.310.0-${{ hashFiles('device/scripts/extract-fuxi-firmware.py') }}
+          path: device/.cache/firmware
+          key: fuxi-firmware-v2-OS3.0.310.0-${{ hashFiles('device/scripts/extract-fuxi-firmware.py', 'device/firmware/wcn7850/manifest.json') }}
+          restore-keys: fuxi-firmware-v2-OS3.0.310.0-
 
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
+        id: apple-auth-cache
         with:
           path: UniXNU/.cache/apple-auth-deps
-          key: fuxi-apple-auth-deps-v0.1.3-mbedtls-3.6.2-${{ hashFiles('device/drivers/AppleAuthStore/anisetted/apple-auth-store-v1-md.patch') }}
+          key: fuxi-apple-auth-deps-v1-${{ hashFiles('device/drivers/AppleAuthStore/anisetted/apple-auth-store-v1-md.patch', 'device/drivers/AppleAuthStore/scripts/build-anisetted.py') }}
+          restore-keys: fuxi-apple-auth-deps-v1-
+
+      - uses: actions/cache/restore@v4
+        id: runtime-deps-cache
+        with:
+          path: |
+            ${{ steps.refs.outputs.work_dir }}/tree/build/mesa-tu-ios27
+            ${{ steps.refs.outputs.work_dir }}/tree/build/mesa-compiler-host
+            ${{ steps.refs.outputs.work_dir }}/tree/.cache/mesa-work
+            ${{ steps.refs.outputs.work_dir }}/tree/.cache/mesa-venv
+            ${{ steps.refs.outputs.work_dir }}/tree/.cache/mesa-tools
+            ${{ steps.refs.outputs.work_dir }}/tree/.cache/appsync-signer
+            ${{ steps.refs.outputs.work_dir }}/tree/.cache/adreno-source
+            ${{ steps.refs.outputs.work_dir }}/tree/.cache/linux-dts
+            NativeMetal/target
+            ~/.cargo/registry
+          key: fuxi-runtime-deps-v1-${{ hashFiles('NativeMetal/Cargo.lock', 'UniXNU/scripts/build-native-metal-plugin.py', 'UniXNU/scripts/appsync/signer-sources.json') }}
+          restore-keys: fuxi-runtime-deps-v1-
+
+      - uses: actions/cache/restore@v4
+        id: xnu-cache
+        with:
+          path: |
+            ${{ steps.refs.outputs.work_dir }}/tree/build/xnu
+            ${{ steps.refs.outputs.work_dir }}/tree/build/corecrypto-14
+            ${{ steps.refs.outputs.work_dir }}/tree/build/corecrypto-14-ns
+            ${{ steps.refs.outputs.work_dir }}/tree/build/libpthread
+            ${{ steps.refs.outputs.work_dir }}/tree/build/availability
+            ${{ steps.refs.outputs.work_dir }}/tree/.cache/fakeroot
+            ${{ steps.refs.outputs.work_dir }}/tree/.cache/xnu-work
+            ${{ steps.refs.outputs.work_dir }}/xnu-inputs.json
+          key: fuxi-xnu-v1-16k-${{ hashFiles('device/configs/fuxi_defconfig', 'device/patches/xnu/**', 'device/os-profiles/ios-27.0.1-24A446-v57ap/profile.toml', 'UniXNU/scripts/build-xnu-4k-baseline.sh') }}
+          restore-keys: fuxi-xnu-v1-16k-
+
+      - uses: actions/cache/restore@v4
+        id: uefi-cache
+        with:
+          path: |
+            uefi-fuxi/Build/fuxiPkg
+            UniXNU/refer/mu_basecore/BaseTools/Source/C/bin
+          key: fuxi-uefi-v1-${{ inputs.ram }}-${{ hashFiles('device/board.toml', 'device/dts/fuxi.dts') }}
+          restore-keys: fuxi-uefi-v1-${{ inputs.ram }}-
 
       - uses: actions/cache/restore@v4
         id: data-cache
@@ -277,6 +322,70 @@ jobs:
           [ -f "$ROOT_RAW" ] || ROOT_RAW=$(find "../$WORK_DIR/userdata" -maxdepth 2 -name '*.img' | head -n 1)
           [ -n "$ROOT_RAW" ] && [ -f "$ROOT_RAW" ]
           python3 scripts/make-sparse-root-image.py "$ROOT_RAW" "../$WORK_DIR/userdata/userdata-root-sparse.img"
+
+      - name: check incremental cache outputs
+        id: cache-ready
+        if: always()
+        env:
+          WORK_DIR: ${{ steps.refs.outputs.work_dir }}
+        run: |
+          {
+            [ -f "device/.cache/firmware/fuxi/a740_zap.mbn" ] && echo "firmware=true" || echo "firmware=false"
+            [ -f "UniXNU/.cache/apple-auth-deps/libmbedcrypto.a" ] && echo "apple_auth=true" || echo "apple_auth=false"
+            [ -f "$WORK_DIR/tree/build/mesa-tu-ios27/build.ninja" ] && echo "runtime_deps=true" || echo "runtime_deps=false"
+            [ -f "$WORK_DIR/tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/startup.o.json" ] && echo "xnu=true" || echo "xnu=false"
+            [ -f "uefi-fuxi/Build/fuxiPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd" ] && echo "uefi=true" || echo "uefi=false"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache/save@v4
+        if: always() && steps.firmware-cache.outputs.cache-hit != 'true' && steps.cache-ready.outputs.firmware == 'true'
+        with:
+          path: device/.cache/firmware
+          key: fuxi-firmware-v2-OS3.0.310.0-${{ hashFiles('device/scripts/extract-fuxi-firmware.py', 'device/firmware/wcn7850/manifest.json') }}
+
+      - uses: actions/cache/save@v4
+        if: always() && steps.apple-auth-cache.outputs.cache-hit != 'true' && steps.cache-ready.outputs.apple_auth == 'true'
+        with:
+          path: UniXNU/.cache/apple-auth-deps
+          key: fuxi-apple-auth-deps-v1-${{ hashFiles('device/drivers/AppleAuthStore/anisetted/apple-auth-store-v1-md.patch', 'device/drivers/AppleAuthStore/scripts/build-anisetted.py') }}
+
+      - uses: actions/cache/save@v4
+        if: always() && steps.runtime-deps-cache.outputs.cache-hit != 'true' && steps.cache-ready.outputs.runtime_deps == 'true'
+        with:
+          path: |
+            ${{ steps.refs.outputs.work_dir }}/tree/build/mesa-tu-ios27
+            ${{ steps.refs.outputs.work_dir }}/tree/build/mesa-compiler-host
+            ${{ steps.refs.outputs.work_dir }}/tree/.cache/mesa-work
+            ${{ steps.refs.outputs.work_dir }}/tree/.cache/mesa-venv
+            ${{ steps.refs.outputs.work_dir }}/tree/.cache/mesa-tools
+            ${{ steps.refs.outputs.work_dir }}/tree/.cache/appsync-signer
+            ${{ steps.refs.outputs.work_dir }}/tree/.cache/adreno-source
+            ${{ steps.refs.outputs.work_dir }}/tree/.cache/linux-dts
+            NativeMetal/target
+            ~/.cargo/registry
+          key: fuxi-runtime-deps-v1-${{ hashFiles('NativeMetal/Cargo.lock', 'UniXNU/scripts/build-native-metal-plugin.py', 'UniXNU/scripts/appsync/signer-sources.json') }}
+
+      - uses: actions/cache/save@v4
+        if: always() && steps.xnu-cache.outputs.cache-hit != 'true' && steps.cache-ready.outputs.xnu == 'true'
+        with:
+          path: |
+            ${{ steps.refs.outputs.work_dir }}/tree/build/xnu
+            ${{ steps.refs.outputs.work_dir }}/tree/build/corecrypto-14
+            ${{ steps.refs.outputs.work_dir }}/tree/build/corecrypto-14-ns
+            ${{ steps.refs.outputs.work_dir }}/tree/build/libpthread
+            ${{ steps.refs.outputs.work_dir }}/tree/build/availability
+            ${{ steps.refs.outputs.work_dir }}/tree/.cache/fakeroot
+            ${{ steps.refs.outputs.work_dir }}/tree/.cache/xnu-work
+            ${{ steps.refs.outputs.work_dir }}/xnu-inputs.json
+          key: fuxi-xnu-v1-16k-${{ hashFiles('device/configs/fuxi_defconfig', 'device/patches/xnu/**', 'device/os-profiles/ios-27.0.1-24A446-v57ap/profile.toml', 'UniXNU/scripts/build-xnu-4k-baseline.sh') }}
+
+      - uses: actions/cache/save@v4
+        if: always() && steps.uefi-cache.outputs.cache-hit != 'true' && steps.cache-ready.outputs.uefi == 'true'
+        with:
+          path: |
+            uefi-fuxi/Build/fuxiPkg
+            UniXNU/refer/mu_basecore/BaseTools/Source/C/bin
+          key: fuxi-uefi-v1-${{ inputs.ram }}-${{ hashFiles('device/board.toml', 'device/dts/fuxi.dts') }}
 
       - uses: actions/cache/save@v4
         if: always() && steps.data-cache.outputs.cache-hit != 'true' && hashFiles(format('{0}/runtime/data.dbr', steps.refs.outputs.work_dir)) != ''
