@@ -483,10 +483,13 @@ static inline int sheng_gpu_ifpc_fenced_mmio(
     int oob_held = 0;
     int did_set_oob = 0;
     for (unsigned attempt = 0; attempt < 2u; ++attempt) {
-        rc = sheng_gpu_ifpc_gx_ready(ops->base, cookie);
+        rc = sheng_gpu_ifpc_gx_live_ready(ops->base, cookie);
         if (rc == 0 || attempt != 0u || !ops->oob_acquire) break;
         if (ops->oob_acquire(cookie, &did_set_oob) != 0) break;
         oob_held = 1;
+        /* Clear any stale AHB fence drop status after waking GX via OOB_GPU_SET. */
+        (void)ops->write_gmu(cookie, SHENG_GMU_REG_AHB_FENCE_STATUS_CLR, 0x7u);
+        ops->base->barrier(cookie);
     }
     if (rc == 0) {
         if (is_write) {
@@ -579,7 +582,7 @@ static inline void sheng_gpu_ifpc_evaluate_restart(
         return;
     }
 
-    const int ready = (sheng_gpu_ifpc_gx_ready(ops, cookie) == 0);
+    const int ready = (sheng_gpu_ifpc_gx_live_ready(ops, cookie) == 0);
     if (ops && ops->read_gmu) {
         (void)ops->read_gmu(cookie, SHENG_GMU_REG_GX_STATUS, &out->gx_status);
         (void)ops->read_gmu(cookie, SHENG_GMU_REG_AHB_FENCE_STATUS, &out->ahb_status);

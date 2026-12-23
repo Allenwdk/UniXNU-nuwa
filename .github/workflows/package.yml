@@ -34,9 +34,9 @@ on:
         type: string
         default: ""
       ios_air_cache:
-        description: "Precompile opt-in iOS AIR shader cache into NativeAdrenoMetal.bundle"
+        description: "Precompile iOS AIR shader cache into NativeAdrenoMetal.bundle/air-cache.nmpack"
         type: boolean
-        default: false
+        default: true
       root_image:
         description: "Also build Android sparse userdata root image (userdata-root-sparse.img)"
         type: boolean
@@ -300,6 +300,7 @@ jobs:
             ${{ steps.refs.outputs.work_dir }}/tree/build/mesa-tu-ios27
             ${{ steps.refs.outputs.work_dir }}/tree/build/mesa-tu-ios27.cross
             ${{ steps.refs.outputs.work_dir }}/tree/build/mesa-compiler-host
+            ${{ steps.refs.outputs.work_dir }}/tree/build/native-metal-air-seed-ios27
             ${{ steps.refs.outputs.work_dir }}/tree/.cache/mesa-work
             ${{ steps.refs.outputs.work_dir }}/tree/.cache/mesa-venv
             ${{ steps.refs.outputs.work_dir }}/tree/.cache/mesa-tools
@@ -492,6 +493,7 @@ jobs:
             ${{ steps.refs.outputs.work_dir }}/tree/build/mesa-tu-ios27
             ${{ steps.refs.outputs.work_dir }}/tree/build/mesa-tu-ios27.cross
             ${{ steps.refs.outputs.work_dir }}/tree/build/mesa-compiler-host
+            ${{ steps.refs.outputs.work_dir }}/tree/build/native-metal-air-seed-ios27
             ${{ steps.refs.outputs.work_dir }}/tree/.cache/mesa-work
             ${{ steps.refs.outputs.work_dir }}/tree/.cache/mesa-venv
             ${{ steps.refs.outputs.work_dir }}/tree/.cache/mesa-tools

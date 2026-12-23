@@ -208,16 +208,49 @@ def sign_launchd_cache(path, pagesize=16384):
     )
 
 
-def build_native_metal(target, pagesize, os_root=None):
+def _find_native_metal_dir(device: Path) -> Path | None:
+    nm_raw = os.environ.get('UNIXNU_NATIVEMETAL_DIR') or os.environ.get('NATIVE_METAL_DIR')
+    for cand in (
+        Path(nm_raw) if nm_raw else None,
+        device.parent / 'NativeMetal',
+        ROOT / 'drivers/NativeMetal',
+        unixnu_checkout_root() / 'drivers/NativeMetal',
+    ):
+        if cand and cand.is_dir():
+            return cand
+    return None
+
+
+def build_native_metal(target, pagesize, device, os_root=None):
     out_dir = ROOT / f'build/native-metal-plugin-{target}'
+    bundle = out_dir / 'NativeAdrenoMetal.bundle'
     args = [
         '--target', target,
-        '--out', out_dir / 'NativeAdrenoMetal.bundle',
+        '--out', bundle,
         '--pagesize', str(pagesize),
     ]
-    if os.environ.get('UNIXNU_IOS_AIR_CACHE') == '1' and os_root is not None:
+    ios_air_cache = os.environ.get('UNIXNU_IOS_AIR_CACHE', '1') == '1'
+    if ios_air_cache and os_root is not None:
         args += ['--ios-air-cache', '--os-root', os_root]
     script('build-native-metal-plugin.py', *args)
+    # Pack loose .nmir3 shaders into a single read-only NMAIRPK1 air-cache.nmpack file so
+    # NGPUADD2 stays well below its 4096-entry limit and avoids per-file VNOP_FSYNC at boot,
+    # then re-sign NativeAdrenoMetal.bundle so its CodeResources seal matches air-cache.nmpack.
+    air_cache_dir = next(
+        (p for p in (bundle / 'air-cache', bundle / 'Contents/Resources/air-cache') if p.is_dir()),
+        None,
+    )
+    if air_cache_dir is not None and any(air_cache_dir.rglob('*.nmir3')):
+        nm_dir = _find_native_metal_dir(device)
+        pack_tool = nm_dir / 'cpp/air-to-nir/tools/pack_air_cache.py' if nm_dir else None
+        if not pack_tool or not pack_tool.is_file():
+            raise SystemExit(f'Missing NativeMetal pack_air_cache.py (nm_dir={nm_dir})')
+        pack_out = air_cache_dir.parent / 'air-cache.nmpack'
+        run(sys.executable, pack_tool, '--stage-dir', air_cache_dir, '--out', pack_out)
+        shutil.rmtree(air_cache_dir)
+        run('codesign', '--force', '--sign', '-', '--pagesize', str(pagesize),
+            '--identifier', 'org.blu-sharky.NativeAdrenoMetal', bundle)
+        run('codesign', '--verify', '--strict', bundle)
     return out_dir
 
 
@@ -403,7 +436,7 @@ def _runtime_fingerprint(request: dict, device: Path, tree: Path, pagesize: int,
         'launchd_job_environment': request.get('launchd_job_environment'),
         'data_gib': data_gib,
         'skip_setup': skip_setup,
-        'ios_air_cache': os.environ.get('UNIXNU_IOS_AIR_CACHE', '0'),
+        'ios_air_cache': os.environ.get('UNIXNU_IOS_AIR_CACHE', '1'),
         'enable_sapd': os.environ.get('UNIXNU_ENABLE_SAPD', '0'),
         'os_image': _os_image_identity(request.get('os_image')),
     }
@@ -428,10 +461,9 @@ def _runtime_fingerprint(request: dict, device: Path, tree: Path, pagesize: int,
             h.update(b'D\0' + entry.relative_to(device).as_posix().encode() + b'\0')
             _hash_path(h, device, entry)
 
-    nm_raw = os.environ.get('UNIXNU_NATIVEMETAL_DIR') or os.environ.get('NATIVE_METAL_DIR')
-    nm_dir = Path(nm_raw) if nm_raw else (device.parent / 'NativeMetal')
-    if nm_dir.is_dir():
-        for name in ('Cargo.lock', 'Cargo.toml', 'build.rs', 'src', 'crates'):
+    nm_dir = _find_native_metal_dir(device)
+    if nm_dir is not None:
+        for name in ('Cargo.lock', 'Cargo.toml', 'objc', 'cpp', 'rust', 'schema'):
             entry = nm_dir / name
             if entry.exists():
                 h.update(b'N\0' + name.encode() + b'\0')
@@ -542,7 +574,7 @@ def main():
                 if addon is None and want_addon:
                     if (request.get('gpu_backend') or 'native') != 'native':
                         raise SystemExit('fuxi supports NativeMetal only (gpu_backend = "native")')
-                    plugin = build_native_metal(request['target'], pagesize=pagesize, os_root=mount)
+                    plugin = build_native_metal(request['target'], pagesize=pagesize, device=device, os_root=mount)
                     candidate = work / 'gpuaddon.bin'
                     script('make-gpu-addon.py', '--publish', '--no-daemon', candidate,
                            env=dict(os.environ, ADRENO_PLUGIN_DIR=str(plugin)))

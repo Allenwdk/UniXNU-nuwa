@@ -152,6 +152,7 @@ extern "C" const uint64_t native_adreno_firmware_image_size __attribute__((weak)
 extern "C" ShengGmuDbStatus ShengGmuCommandDbInputs(const uint8_t *, size_t, uint32_t, ShengGmuVoteInputs *) __attribute__((weak));
 extern "C" AdrenoHfiStartupStatus ShengGmuBuildStartup(const ShengGmuVoteInputs *, AdrenoHfiStartupConfig *) __attribute__((weak));
 extern "C" unsigned ShengGmuPerfVote(unsigned, unsigned *) __attribute__((weak));
+extern "C" int fuxi_adsp_qmp_send(const char *msg) __attribute__((weak_import));
 
 extern "C" {
 extern char boot_progress_ext[8][48];
@@ -510,7 +511,7 @@ void ifpcPauseForLoad() {
             (void)sheng_gpu_ifpc_irq_poll_fence(&kIfpcOps, nullptr);
             gmuWr(SHENG_GMU_REG_AHB_FENCE_STATUS_CLR, 0x7u);
             ifpcBarrier(nullptr);
-            if (sheng_gpu_ifpc_gx_ready(&kIfpcOps, nullptr) == 0) {
+            if (sheng_gpu_ifpc_gx_live_ready(&kIfpcOps, nullptr) == 0) {
                 __atomic_store_n(&gIfpc.active, 0u, __ATOMIC_RELEASE);
                 ifpcSetFlag(kIfpcFlagPaused, true);
                 native_gpu_ifpc[1] = 2u;
@@ -1760,6 +1761,8 @@ void coherenceProbe(NativeAdrenoVm *vm) {
     static const char kFmtH[] GP_RO_CONST = "H d%u/64 a%u r%u/%u w%u/%u s%x k%u -> %s";
     snprintf(native_gpu_coherence_row, sizeof native_gpu_coherence_row, kFmtH, k[1], gCoherenceAttempts,
              k[2], k[3], k[4], k[5], k[6], k[0], pass ? "on" : "off");
+    printf("[fuxi-gpu] %s | %s | owned_coh=%u\n",
+           native_gpu_coherence_row, native_gpu_walk_row, native_adreno_owned_coherent);
 }
 // qcom_scm_set_gpu_smmu_aperture(0): the secure world opens the CP's aperture to the GPU's context bank 0, so CP_SMMU_TABLE_UPDATE in
 // the ring can switch the bank's page table (per-process GPU address spaces, NativeAdrenoSubmit table mode 2). Asked first whether the
@@ -2364,8 +2367,8 @@ void gpuStart() {
     if (!NativeAdrenoGpuContextBringup || !NativeAdrenoGpuContextBuffers || !gSmmuMap) {setRow(6, "Q nolink"); return;}
     // 1. The GPU's own context bank and buffers (arm-smmu-qcom: the GPU always gets bank 0; DT iommus SIDs 0 and 1).
     NativeAdrenoGmuContextReport &q = native_gpu_context;
-    // Before the bring-up: owned BOs on the IO-coherent path are not write-combined (the mode applies once the coherence proof passes).
-    {unsigned owned = 0; PE_parse_boot_argn("gpu-owned-coherent", &owned, sizeof owned); native_adreno_owned_coherent = owned ? 1 : 0;}
+    // Before the bring-up: owned BOs on the IO-coherent path default ON (fail-closed until coherenceProbe passes; gpu-owned-coherent=0 opts out).
+    {unsigned owned = 1; PE_parse_boot_argn("gpu-owned-coherent", &owned, sizeof owned); native_adreno_owned_coherent = owned ? 1 : 0;}
     const IOReturn ctx = NativeAdrenoGpuContextBringup(reinterpret_cast<volatile uint8_t *>(gSmmuMap->getVirtualAddress()),
         kSmmuWindow, 0, 2, 0, 0, 1, 1, gpuCtxProgress, &q);
     // Q s<step> st<IOReturn> k<program>/<attach kit status> p<phase>e<enabled> r<route phase>v<verified> n<spans>
@@ -2501,6 +2504,7 @@ void gpuStart() {
             ifpcSetFlag(kIfpcFlagPaused, false);
             native_gpu_ifpc[1] = 1u;
             gmuClearOobGpuSet();
+            printf("[fuxi-gpu] ifpc armed pwrup=%u acd=%u\n", native_gpu_ifpc[9], gVoteInputs.enable_acd);
         }
         if (bootArg("gpu-dcvs", 0)) startGpuDcvs();
     }
@@ -3232,8 +3236,25 @@ void gmuPrerequisites(const gpb_result &r) {
             gVoteInputs.chip_id = 0x43050a01;   // a6xx_catalog.c A740 chip_ids, the ID ShengGmuVotes is pinned to
             parse = ShengGmuCommandDbInputs(gCmdDb, kCmdDbBytes, version, &gVoteInputs);
             if (parse == ShengGmuDbSuccess) {
-                gVoteInputs.enable_acd = bootArg(kArgGpuAcd, 0) != 0 ? 1u : 0u;
-                const bool ifpcWanted = bootArg(kArgGpuIfpc, 0) != 0;
+                // Linux a6xx_gmu.c (a6xx_gmu_rpmh_acd_init): notify AOSS over QMP before enabling GMU ACD.
+                // Default ON; fail closed to acd=0 if AOSS QMP fails so GMU never runs ACD without AOSS droop setup.
+                bool acdWanted = bootArg(kArgGpuAcd, 1) != 0;
+                if (acdWanted) {
+                    const int qmpRc = &fuxi_adsp_qmp_send
+                        ? fuxi_adsp_qmp_send("{class: gpu, res: acd, val: 1}")
+                        : -38;
+                    if (qmpRc == 0) {
+                        printf("[fuxi-gpu] aoss qmp acd=1 ok\n");
+                    } else {
+                        printf("[fuxi-gpu] aoss qmp acd=1 failed rc=%d -> acd disabled\n", qmpRc);
+                        acdWanted = false;
+                    }
+                }
+                gVoteInputs.enable_acd = acdWanted ? 1u : 0u;
+                // Unify IFPC eligibility gate once here so GMU HFI feature enable matches gpuStart() arming.
+                const bool ifpcWanted = bootArg(kArgGpuIfpc, 1) != 0 &&
+                                        bootArg("gpu-preempt", 1) != 0 &&
+                                        bootArg("gpu-perf", 0) != 1;
                 ifpcSetFlag(kIfpcFlagWanted, ifpcWanted);
                 gVoteInputs.enable_ifpc = ifpcWanted ? 1u : 0u;
                 native_gpu_ifpc[0] = ifpcWanted ? 1u : 0u;

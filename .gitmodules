@@ -49,3 +49,6 @@
 [submodule "drivers/AppleKeyStoreState"]
 	path = drivers/AppleKeyStoreState
 	url = https://github.com/UniXNU/AppleKeyStoreState.git
+[submodule "drivers/Adreno740"]
+	path = drivers/Adreno740
+	url = https://github.com/UniXNU/Adreno740.git
