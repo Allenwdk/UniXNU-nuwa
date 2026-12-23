@@ -118,10 +118,13 @@ def check_configs():
     if 'hw.unixnu_dpu_ubwc_scanout' not in bringup:
         raise CheckFailure('fuxi-ios27-bringup.patch must allow read-only hw.unixnu_dpu_ubwc_scanout sysctl')
     series_text = (DEVICE / 'patches/xnu/series').read_text()
-    if 'fuxi-owner-skip-launch-constraints.patch' not in series_text:
-        raise CheckFailure('patches/xnu/series must include fuxi-owner-skip-launch-constraints.patch')
+    if 'fuxi-owner-skip-launch-constraints.patch' in series_text or (DEVICE / 'patches/xnu/fuxi-owner-skip-launch-constraints.patch').exists():
+        raise CheckFailure('fuxi-owner-skip-launch-constraints.patch duplicates UniXNU zzyc-owner-skip-launch-constraints.patch')
     watchdog_policy = (DEVICE / 'package/BootWatchdogPolicy.c').read_text()
     joined_policy = re.sub(r'"\s*"', '', watchdog_policy)
+    for required_builtin in ('acm_fastsim=1', 'exec-env=iconservicesagent:CI_ENABLE_MPS=0', 'ci-mps=0', 'no-lc=1', 'gpu-owned-coherent=1'):
+        if required_builtin not in joined_policy:
+            raise CheckFailure(f'BootWatchdogPolicy.c missing built-in switch: {required_builtin}')
     vm_match = re.search(r'vmm-hide=([A-Za-z0-9_,.-]+)', joined_policy)
     if not vm_match or 'backboardd' not in vm_match.group(1).split(','):
         raise CheckFailure('BootWatchdogPolicy.c vmm-hide must include backboardd (forces BGRA direct scanout)')

@@ -30,4 +30,3 @@ fuxi-vmm-present-proc-filter.patch
 fuxi-virtual-timebase-24m.patch
 fuxi-window-memory-excluded-ranges.patch
 fuxi-memwired-booter-size-accounting.patch
-fuxi-owner-skip-launch-constraints.patch
