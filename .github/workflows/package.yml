@@ -138,14 +138,31 @@ jobs:
             "$CACHE_ROOT/apple-auth-deps" \
             "$CACHE_ROOT/nativemetal-target" \
             "$CACHE_ROOT/uefi-build" \
+            "$CACHE_ROOT/ath12k-deps" \
+            "$CACHE_ROOT/iris-deps" \
             device/.cache \
             UniXNU/.cache
-          rm -rf UniXNU/out device/.cache/firmware UniXNU/.cache/apple-auth-deps NativeMetal/target uefi-fuxi/Build
+          rm -rf UniXNU/out device/.cache/firmware UniXNU/.cache/apple-auth-deps NativeMetal/target uefi-fuxi/Build \
+            device/drivers/Ath12kWifi/deps device/drivers/QcomIris/deps
           ln -s "$CACHE_ROOT/out" UniXNU/out
           ln -s "$CACHE_ROOT/firmware" device/.cache/firmware
           ln -s "$CACHE_ROOT/apple-auth-deps" UniXNU/.cache/apple-auth-deps
           ln -s "$CACHE_ROOT/nativemetal-target" NativeMetal/target
           ln -s "$CACHE_ROOT/uefi-build" uefi-fuxi/Build
+          if [ -d device/drivers/Ath12kWifi ]; then
+            ln -s "$CACHE_ROOT/ath12k-deps" device/drivers/Ath12kWifi/deps
+          fi
+          if [ -d device/drivers/QcomIris ]; then
+            ln -s "$CACHE_ROOT/iris-deps" device/drivers/QcomIris/deps
+          fi
+          for cert in /usr/local/etc/openssl@3/cert.pem /opt/homebrew/etc/openssl@3/cert.pem /etc/ssl/cert.pem; do
+            if [ -f "$cert" ]; then
+              echo "SSL_CERT_FILE=$cert" >> "$GITHUB_ENV"
+              echo "REQUESTS_CA_BUNDLE=$cert" >> "$GITHUB_ENV"
+              echo "CURL_CA_BUNDLE=$cert" >> "$GITHUB_ENV"
+              break
+            fi
+          done
 
       - name: tools
         run: |
