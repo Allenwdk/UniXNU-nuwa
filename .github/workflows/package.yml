@@ -129,7 +129,10 @@ jobs:
           DEVELOPER_DIR="$XCODE_DEV" xcrun --sdk iphoneos --show-sdk-version
 
       - name: link persistent local caches (self-hosted)
+        id: local-cache
         if: runner.environment == 'self-hosted'
+        env:
+          WORK_DIR: ${{ steps.refs.outputs.work_dir }}
         run: |
           CACHE_ROOT="${UNIXNU_CACHE_ROOT:-$HOME/unixnu-cache}"
           mkdir -p \
@@ -169,6 +172,8 @@ jobs:
               break
             fi
           done
+          [ -f "$CACHE_ROOT/firmware/fuxi/a740_zap.mbn" ] && echo "has_firmware=true" >> "$GITHUB_OUTPUT" || echo "has_firmware=false" >> "$GITHUB_OUTPUT"
+          [ -f "$CACHE_ROOT/out/${WORK_DIR#UniXNU/out/}/runtime/data.dbr" ] && echo "has_data_seed=true" >> "$GITHUB_OUTPUT" || echo "has_data_seed=false" >> "$GITHUB_OUTPUT"
 
       - name: tools
         run: |
@@ -255,6 +260,29 @@ jobs:
           key: fuxi-firmware-v2-OS3.0.310.0-${{ hashFiles('device/scripts/extract-fuxi-firmware.py', 'device/firmware/wcn7850/manifest.json') }}
           restore-keys: fuxi-firmware-v2-OS3.0.310.0-
 
+      - name: unlink firmware for bootstrap restore
+        if: runner.environment == 'self-hosted' && steps.local-cache.outputs.has_firmware != 'true'
+        run: rm -f device/.cache/firmware && mkdir -p device/.cache/firmware
+
+      - uses: actions/cache/restore@v4
+        id: firmware-bootstrap
+        if: runner.environment == 'self-hosted' && steps.local-cache.outputs.has_firmware != 'true'
+        with:
+          path: device/.cache/firmware
+          key: fuxi-firmware-v2-OS3.0.310.0-${{ hashFiles('device/scripts/extract-fuxi-firmware.py', 'device/firmware/wcn7850/manifest.json') }}
+          restore-keys: fuxi-firmware-v2-OS3.0.310.0-
+
+      - name: persist self-hosted firmware cache
+        if: runner.environment == 'self-hosted' && steps.local-cache.outputs.has_firmware != 'true'
+        run: |
+          CACHE_ROOT="${UNIXNU_CACHE_ROOT:-$HOME/unixnu-cache}"
+          if [ -d device/.cache/firmware ] && [ ! -L device/.cache/firmware ]; then
+            cp -R device/.cache/firmware/. "$CACHE_ROOT/firmware/"
+            rm -rf device/.cache/firmware
+          fi
+          ln -sfn "$CACHE_ROOT/firmware" device/.cache/firmware
+          ls -la device/.cache/firmware/fuxi || true
+
       - uses: actions/cache/restore@v4
         id: apple-auth-cache
         if: runner.environment != 'self-hosted'
@@ -320,6 +348,33 @@ jobs:
             ${{ steps.refs.outputs.work_dir }}/runtime/data.dbr
             ${{ steps.refs.outputs.work_dir }}/runtime/inputs.json
           key: ${{ steps.seed-key.outputs.key }}-16k
+
+      - name: unlink out for data seed bootstrap
+        if: runner.environment == 'self-hosted' && steps.local-cache.outputs.has_data_seed != 'true'
+        run: rm -f UniXNU/out && mkdir -p UniXNU/out
+
+      - uses: actions/cache/restore@v4
+        id: data-bootstrap
+        if: runner.environment == 'self-hosted' && steps.local-cache.outputs.has_data_seed != 'true'
+        with:
+          path: |
+            ${{ steps.refs.outputs.work_dir }}/runtime/data.dbr
+            ${{ steps.refs.outputs.work_dir }}/runtime/inputs.json
+          key: ${{ steps.seed-key.outputs.key }}-16k
+
+      - name: persist self-hosted data seed cache
+        if: runner.environment == 'self-hosted' && steps.local-cache.outputs.has_data_seed != 'true'
+        env:
+          WORK_DIR: ${{ steps.refs.outputs.work_dir }}
+        run: |
+          CACHE_ROOT="${UNIXNU_CACHE_ROOT:-$HOME/unixnu-cache}"
+          REL="${WORK_DIR#UniXNU/out/}"
+          if [ -f "$WORK_DIR/runtime/data.dbr" ]; then
+            mkdir -p "$CACHE_ROOT/out/$REL/runtime"
+            cp -R "$WORK_DIR/runtime/." "$CACHE_ROOT/out/$REL/runtime/"
+          fi
+          rm -rf UniXNU/out
+          ln -sfn "$CACHE_ROOT/out" UniXNU/out
 
       - name: prepare preserved Data seed
         env:
