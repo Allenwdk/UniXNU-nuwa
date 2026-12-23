@@ -200,7 +200,14 @@ fi
 python3 "$ROOT/unixnu" "${RELEASE_ARGS[@]}"
 
 WORK_DIR="$ROOT/out/fuxi/$OS_PROFILE/fuxi"
+INPLACE_SHIM=""
+if [ -n "$UEFI_ARG" ] && [ -f "$UEFI_ARG/BootShim/InPlace.S" ]; then
+  INPLACE_SHIM="$UEFI_ARG/BootShim/InPlace.S"
+fi
 if [ -f "$WORK_DIR/boot/boot.img" ]; then
+  if [ -n "$INPLACE_SHIM" ]; then
+    python3 "$DEVICE/scripts/repack-fuxi-inplace-boot.py" "$WORK_DIR/boot/boot.img" --shim "$INPLACE_SHIM"
+  fi
   cp -f "$WORK_DIR/boot/boot.img" "$WORK_DIR/boot/boot-${PRIMARY_RAM_GB}gb.img"
   for RAM_GB in "${RAM_TARGETS[@]:1}"; do
     export FUXI_RAM_GB="$RAM_GB"
@@ -213,5 +220,8 @@ if [ -f "$WORK_DIR/boot/boot.img" ]; then
     fi
     python3 "$ROOT/unixnu" "${FW_ARGS[@]}"
     python3 "$ROOT/unixnu" "${IMG_ARGS[@]}"
+    if [ -n "$INPLACE_SHIM" ]; then
+      python3 "$DEVICE/scripts/repack-fuxi-inplace-boot.py" "$WORK_DIR/boot/boot-${RAM_GB}gb.img" --shim "$INPLACE_SHIM"
+    fi
   done
 fi

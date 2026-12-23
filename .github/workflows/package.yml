@@ -106,7 +106,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: UniXNU/uefi-fuxi
-          ref: 96e3f5361a36664ae6560ea621e9b908bf819e02
+          ref: 979056a2c273549ba3bb467cf479e942b99b6055
           path: uefi-fuxi
           submodules: false
 

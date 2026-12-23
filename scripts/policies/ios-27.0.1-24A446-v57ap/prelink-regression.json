@@ -6,11 +6,6 @@
   "missing": {
     "com.apple.driver.AppleARMWatchdogTimer": {
       "0xfffffe00070446b8": 1
-    },
-    "com.apple.iokit.IOSerialFamily": {
-      "0xfffffe000b727e14": 1,
-      "0xfffffe000b79c358": 1,
-      "0xfffffe000b79c360": 1
     }
   },
   "stubbed": {
@@ -19,13 +14,6 @@
     },
     "com.apple.driver.ApplePMGR": {
       "0xfffffe000ad56f44": 1
-    },
-    "com.apple.iokit.IOAccessoryManager": {
-      "0xfffffe000b3e65ac": 1
-    },
-    "com.apple.iokit.IOSerialFamily": {
-      "0xfffffe000b14c500": 1,
-      "0xfffffe000b264704": 1
     },
     "com.apple.security.AppleImage4": {
       "0xfffffe000b43664c": 1

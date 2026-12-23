@@ -134,6 +134,7 @@ embed_ramdisk_in_kernel = true
 ramdisk_compression = "uefi-chunks"
 ramdisk_max_bytes = 199229440
 kernel_compression = "none"
+append_dtb = false
 
 [payload]
 volume = "FUXIESP"
