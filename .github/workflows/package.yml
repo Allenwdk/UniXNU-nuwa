@@ -8,6 +8,10 @@ name: package
 on:
   workflow_dispatch:
     inputs:
+      use_github_hosted:
+        description: "Run on GitHub-hosted macos-26 instead of the self-hosted unixnu-32g runner"
+        type: boolean
+        default: false
       ram:
         description: "UEFI RAM memory-map target (default: 12gb for 12+256GB Xiaomi 13)"
         type: choice
@@ -51,7 +55,7 @@ permissions:
 
 jobs:
   package:
-    runs-on: macos-26
+    runs-on: ${{ inputs.use_github_hosted && fromJSON('"macos-26"') || fromJSON('["self-hosted", "macOS", "X64", "unixnu-32g"]') }}
     timeout-minutes: 360
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
@@ -124,12 +128,37 @@ jobs:
           DEVELOPER_DIR="$XCODE_DEV" xcodebuild -version
           DEVELOPER_DIR="$XCODE_DEV" xcrun --sdk iphoneos --show-sdk-version
 
+      - name: link persistent local caches (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: |
+          CACHE_ROOT="${UNIXNU_CACHE_ROOT:-$HOME/unixnu-cache}"
+          mkdir -p \
+            "$CACHE_ROOT/out" \
+            "$CACHE_ROOT/firmware" \
+            "$CACHE_ROOT/apple-auth-deps" \
+            "$CACHE_ROOT/nativemetal-target" \
+            "$CACHE_ROOT/uefi-build" \
+            device/.cache \
+            UniXNU/.cache
+          rm -rf UniXNU/out device/.cache/firmware UniXNU/.cache/apple-auth-deps NativeMetal/target uefi-fuxi/Build
+          ln -s "$CACHE_ROOT/out" UniXNU/out
+          ln -s "$CACHE_ROOT/firmware" device/.cache/firmware
+          ln -s "$CACHE_ROOT/apple-auth-deps" UniXNU/.cache/apple-auth-deps
+          ln -s "$CACHE_ROOT/nativemetal-target" NativeMetal/target
+          ln -s "$CACHE_ROOT/uefi-build" uefi-fuxi/Build
+
       - name: tools
         run: |
-          brew install dtc llvm lld cmake mtools ninja bison pkgconf rustup blacktop/tap/ipsw unifdef zstd openssl@3 glslang erofs-utils
-          LLVM_PREFIX=$(brew --prefix llvm)
-          LLD_PREFIX=$(brew --prefix lld)
-          BISON_PREFIX=$(brew --prefix bison)
+          if [ "${{ runner.environment }}" != "self-hosted" ]; then
+            brew install dtc llvm lld cmake mtools ninja bison pkgconf rustup blacktop/tap/ipsw unifdef zstd openssl@3 glslang erofs-utils
+            LLVM_PREFIX=$(brew --prefix llvm)
+            LLD_PREFIX=$(brew --prefix lld)
+            BISON_PREFIX=$(brew --prefix bison)
+          else
+            LLVM_PREFIX="/usr/local/opt/llvm"
+            LLD_PREFIX="/usr/local/opt/lld"
+            BISON_PREFIX="/usr/local/opt/bison"
+          fi
           {
             echo "$HOME/.cargo/bin"
             echo "$BISON_PREFIX/bin"
@@ -197,6 +226,7 @@ jobs:
 
       - uses: actions/cache/restore@v4
         id: firmware-cache
+        if: runner.environment != 'self-hosted'
         with:
           path: device/.cache/firmware
           key: fuxi-firmware-v2-OS3.0.310.0-${{ hashFiles('device/scripts/extract-fuxi-firmware.py', 'device/firmware/wcn7850/manifest.json') }}
@@ -204,6 +234,7 @@ jobs:
 
       - uses: actions/cache/restore@v4
         id: apple-auth-cache
+        if: runner.environment != 'self-hosted'
         with:
           path: UniXNU/.cache/apple-auth-deps
           key: fuxi-apple-auth-deps-v1-${{ hashFiles('device/drivers/AppleAuthStore/anisetted/apple-auth-store-v1-md.patch', 'device/drivers/AppleAuthStore/scripts/build-anisetted.py') }}
@@ -211,6 +242,7 @@ jobs:
 
       - uses: actions/cache/restore@v4
         id: runtime-deps-cache
+        if: runner.environment != 'self-hosted'
         with:
           path: |
             ${{ steps.refs.outputs.work_dir }}/tree/build/mesa-tu-ios27
@@ -231,6 +263,7 @@ jobs:
 
       - uses: actions/cache/restore@v4
         id: xnu-cache
+        if: runner.environment != 'self-hosted'
         with:
           path: |
             ${{ steps.refs.outputs.work_dir }}/tree/build/xnu
@@ -248,6 +281,7 @@ jobs:
 
       - uses: actions/cache/restore@v4
         id: uefi-cache
+        if: runner.environment != 'self-hosted'
         with:
           path: |
             uefi-fuxi/Build/fuxiPkg
@@ -257,6 +291,7 @@ jobs:
 
       - uses: actions/cache/restore@v4
         id: data-cache
+        if: runner.environment != 'self-hosted'
         with:
           path: |
             ${{ steps.refs.outputs.work_dir }}/runtime/data.dbr
@@ -331,7 +366,7 @@ jobs:
 
       - name: check incremental cache outputs
         id: cache-ready
-        if: always()
+        if: always() && runner.environment != 'self-hosted'
         env:
           WORK_DIR: ${{ steps.refs.outputs.work_dir }}
         run: |
@@ -344,19 +379,19 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - uses: actions/cache/save@v4
-        if: always() && steps.firmware-cache.outputs.cache-hit != 'true' && steps.cache-ready.outputs.firmware == 'true'
+        if: always() && runner.environment != 'self-hosted' && steps.firmware-cache.outputs.cache-hit != 'true' && steps.cache-ready.outputs.firmware == 'true'
         with:
           path: device/.cache/firmware
           key: fuxi-firmware-v2-OS3.0.310.0-${{ hashFiles('device/scripts/extract-fuxi-firmware.py', 'device/firmware/wcn7850/manifest.json') }}
 
       - uses: actions/cache/save@v4
-        if: always() && steps.apple-auth-cache.outputs.cache-hit != 'true' && steps.cache-ready.outputs.apple_auth == 'true'
+        if: always() && runner.environment != 'self-hosted' && steps.apple-auth-cache.outputs.cache-hit != 'true' && steps.cache-ready.outputs.apple_auth == 'true'
         with:
           path: UniXNU/.cache/apple-auth-deps
           key: fuxi-apple-auth-deps-v1-${{ hashFiles('device/drivers/AppleAuthStore/anisetted/apple-auth-store-v1-md.patch', 'device/drivers/AppleAuthStore/scripts/build-anisetted.py') }}
 
       - uses: actions/cache/save@v4
-        if: always() && steps.runtime-deps-cache.outputs.cache-hit != 'true' && steps.cache-ready.outputs.runtime_deps == 'true'
+        if: always() && runner.environment != 'self-hosted' && steps.runtime-deps-cache.outputs.cache-hit != 'true' && steps.cache-ready.outputs.runtime_deps == 'true'
         with:
           path: |
             ${{ steps.refs.outputs.work_dir }}/tree/build/mesa-tu-ios27
@@ -373,7 +408,7 @@ jobs:
           key: fuxi-runtime-deps-v2-${{ hashFiles('NativeMetal/Cargo.lock', 'UniXNU/scripts/build-native-metal-plugin.py', 'UniXNU/scripts/appsync/signer-sources.json') }}
 
       - uses: actions/cache/save@v4
-        if: always() && steps.xnu-cache.outputs.cache-hit != 'true' && steps.cache-ready.outputs.xnu == 'true'
+        if: always() && runner.environment != 'self-hosted' && steps.xnu-cache.outputs.cache-hit != 'true' && steps.cache-ready.outputs.xnu == 'true'
         with:
           path: |
             ${{ steps.refs.outputs.work_dir }}/tree/build/xnu
@@ -387,7 +422,7 @@ jobs:
           key: fuxi-xnu-v2-16k-${{ hashFiles('device/configs/fuxi_defconfig', 'device/patches/xnu/**', 'device/os-profiles/ios-27.0.1-24A446-v57ap/profile.toml', 'UniXNU/scripts/build-xnu-4k-baseline.sh') }}
 
       - uses: actions/cache/save@v4
-        if: always() && steps.uefi-cache.outputs.cache-hit != 'true' && steps.cache-ready.outputs.uefi == 'true'
+        if: always() && runner.environment != 'self-hosted' && steps.uefi-cache.outputs.cache-hit != 'true' && steps.cache-ready.outputs.uefi == 'true'
         with:
           path: |
             uefi-fuxi/Build/fuxiPkg
@@ -395,7 +430,7 @@ jobs:
           key: fuxi-uefi-v2-96e3f536-${{ inputs.ram }}-${{ hashFiles('device/board.toml', 'device/dts/fuxi.dts') }}
 
       - uses: actions/cache/save@v4
-        if: always() && steps.data-cache.outputs.cache-hit != 'true' && hashFiles(format('{0}/runtime/data.dbr', steps.refs.outputs.work_dir)) != ''
+        if: always() && runner.environment != 'self-hosted' && steps.data-cache.outputs.cache-hit != 'true' && hashFiles(format('{0}/runtime/data.dbr', steps.refs.outputs.work_dir)) != ''
         with:
           path: |
             ${{ steps.refs.outputs.work_dir }}/runtime/data.dbr
