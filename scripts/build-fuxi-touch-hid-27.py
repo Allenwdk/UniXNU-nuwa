@@ -154,11 +154,9 @@ def compile_from_record(rec, src, dst, extra=(), is_cpp=True, emit_asm=False, fo
     while i < len(args):
         value = args[i]
         if value == rec['file']:
-            if force_cxx:
+            if force_cxx and '-xc++' not in cmd:
                 cmd += ['-x', 'c++']
             cmd.append(str(src))
-            if force_cxx:
-                cmd += ['-x', 'none']
         elif emit_asm and value == '-c':
             cmd.append('-S')
         elif value == '-o':
