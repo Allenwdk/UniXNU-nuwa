@@ -170,6 +170,7 @@ text_fixups = [
 # disable-jobs) are built-in arguments of package/BootWatchdogPolicy.c so this command line
 # stays cleanly under 1000 bytes.
 kernel_args = [
+  "-v",
   "debug=0x14e",
   "kt_fixed_zones=120",
   "-no_slto_panic",
