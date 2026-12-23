@@ -14,8 +14,8 @@ paths = ["board.toml", "feeds.toml", "configs/**", "os-profiles/**", ".gitmodule
 inputs = ["SM8550 SoC feed pinned to UniXNU/UniXNU-sm8550-common, V57AP iOS 27.0.1 (24A446) OS profile, and 16 pinned UniXNU/* driver submodules."]
 configuration = ["schema_version = 2; [arch] page_size = 16384; CONFIG_XNU_ARM64_16K_PAGES=y; CONFIG_XNU_NATIVE_CS_HASH_CACHE=n; [payload.runtime] gpu_backend = 'native', data_gib = 195, skip_setup = true."]
 procedure = ["Run python3 scripts/pre-push-check.py to validate configs, boot-args length (<1000 B), manifests, scripts, DTS, and host tests.", "Run .github/workflows/package.yml on macos-26 to build kernel, UEFI, payload, and boot.img."]
-findings = ["Migrated board.toml, configs/fuxi_defconfig, os-profiles/ios-27.0.1-24A446-v57ap/profile.toml, feeds.toml, .gitmodules, and .github/workflows/{package,symbolicate}.yml to 100% UniXNU/* repositories, 16 KiB CPU + 4 KiB GPU hybrid paging, NativeMetal, locked 120 Hz display, pure-kernel drivers, and OOBE-skipping persistent Data.", "Moved always-on SM8550 parity switches (board-clock=7, sheng-video=1, thermal=1, cpufreq-boost=1, platform-sleep=1, gpu-owned-coherent=1, vmm-hide, disable-jobs) into package/BootWatchdogPolicy.c PE_builtin_boot_args[] while keeping board.toml kernel_args under 1000 bytes.", "Configured V57AP ADT properties for /chosen, /product/audio (acoustic-id=8023), /product/haptics (closed-loop=1), /product/camera, and /baseband (mav23)."]
-completion = ["All UniXNU/* source pins resolve, kernel_args < 1000 B, and pre-push checks pass."]
+findings = ["Migrated board.toml, configs/fuxi_defconfig, os-profiles/ios-27.0.1-24A446-v57ap/profile.toml, feeds.toml, .gitmodules, and .github/workflows/{package,symbolicate}.yml to 100% UniXNU/* repositories, 16 KiB CPU + 4 KiB GPU hybrid paging, NativeMetal, locked 120 Hz display, pure-kernel drivers, and OOBE-skipping persistent Data.", "Moved always-on SM8550 parity switches (board-clock=7, sheng-video=1, thermal=1, cpufreq-boost=1, platform-sleep=1, gpu-owned-coherent=1, vmm-hide, disable-jobs) into package/BootWatchdogPolicy.c PE_builtin_boot_args[] while keeping board.toml kernel_args under 1000 bytes.", "Configured V57AP ADT properties for /chosen, /product/audio (acoustic-id=8023), /product/haptics (closed-loop=1), /product/camera, and /baseband (mav23).", "Updated .github/workflows/package.yml to support the self-hosted unixnu-32g runner with persistent local caches (/Users/unixnu/unixnu-cache/{out,ipsw,firmware,apple-auth-deps,nativemetal-target,uefi-build,ath12k-deps,iris-deps}), one-time firmware/data-seed cache bootstrap, CA bundle export, and optional use_github_hosted fallback to macos-26."]
+completion = ["All UniXNU/* source pins resolve, kernel_args < 1000 B, pre-push checks pass, and macos-26 CI run 51335587900 passed."]
 limits = ["Device-specific unique_chip_id defaults to 00000001 with aks-data-identity=2; override via UNIXNU_UNIQUE_CHIP_ID for custom MAC addresses."]
 next_action = ["Run full macos-26 CI build and verify on Xiaomi 13 12+256GB hardware."]
 
@@ -32,7 +32,7 @@ paths = ["proprietary-files.txt", "scripts/download-fuxi-firmware.py", "scripts/
 inputs = ["Official Xiaomi 13 HyperOS fastboot archive OS3.0.310.0.WMCCNXM (8,392,539,293 B) and UniXNU/uefi-fuxi (FUXI_RAM_GB=12, Android boot header v4)."]
 configuration = ["[firmware.image] declares official ROM URL and byte size; [firmware] preflight runs download-fuxi-firmware.py, extract-fuxi-firmware.py --delete-archive, and build-fuxi-dtb.py."]
 procedure = ["Run scripts/download-fuxi-firmware.py and scripts/extract-fuxi-firmware.py --delete-archive to extract a740_zap.mbn, a740_sqe.fw, gmu_gen70200.bin, vpu30_4v.mbn, WCN7850 Wi-Fi/BT firmware, and sensors-pack.bin.", "Run scripts/build-fuxi-dtb.py to compile dts/fuxi.dts with sm8550.dtsi."]
-findings = ["Implemented zero-config HyperOS OS3.0.310.0.WMCCNXM streaming extraction (scripts/download-fuxi-firmware.py and scripts/extract-fuxi-firmware.py) with SHA-256 verification and automatic cleanup of the .tgz and super.img after extracting <25 MiB of required blobs.", "Pinned UniXNU/uefi-fuxi@ff0281179b4c27cc7eef76a669b20f148dc43c68 with embedded UEFI-chunked ramdisk and 192 MiB boot.img budget (max_image_bytes = 201326592)."]
+findings = ["Implemented zero-config HyperOS OS3.0.310.0.WMCCNXM streaming extraction (scripts/download-fuxi-firmware.py and scripts/extract-fuxi-firmware.py) with SHA-256 verification and automatic cleanup of the .tgz and super.img after extracting <25 MiB of required blobs.", "Pinned UniXNU/uefi-fuxi@96e3f5361a36664ae6560ea621e9b908bf819e02 with embedded UEFI-chunked ramdisk and 192 MiB boot.img budget (max_image_bytes = 201326592).", "Updated scripts/download-fuxi-firmware.py to use progress-based stall timeouts (45 s stall / 300 s range cap, 8 retries) for reliable slow-link range downloads."]
 completion = ["All firmware manifests validate, dts/fuxi.dts compiles cleanly with dtc, and UEFI boot.img fits within 192 MiB."]
 limits = ["First CI run downloads the official HyperOS ROM once before caching the small extracted firmware directory."]
 next_action = ["Verify firmware extraction and cache reuse in macos-26 CI."]
@@ -104,7 +104,7 @@ paths = ["drivers/QcomDsiDcsDisplay", "package/*Display*", "package/*Framebuffer
 inputs = ["Samsung E6 1080x2400 single-DSI DSC command-mode OLED panel, SM8550 DPU 9.0 (VIG0 QSEED4 + UBWC 4.0 + HW TE VBlank), V57AP IOMobileFramebufferLegacy ABI, and AppleKeyStoreState."]
 configuration = ["vsync=120, vsync-fixed=1, dpu-scanout=2, dpu-ubwc=2, dpu-vblank=1, ca-triple-buffer=1, fb-gpu=1, fb-bgra=1, fb-half=2, backlight=1, aks=1, aks-sls=3, aks-data-identity=2, aks-keybag=1."]
 procedure = ["Build NativeLegacyDisplay via upstream GopFramebuffer and register QcomDsiDcsDisplay locked-120Hz DPU 9.0 backend in build-fuxi-touch-hid-27.py."]
-findings = ["Integrated pure-kernel UniXNU/QcomDsiDcsDisplay for locked 120 Hz Samsung E6 OLED scanout (ProMotion disabled, zero 60 Hz fallback), DPU 9.0 UBWC 4.0 + QSEED4 scaling, hardware TE VBlank, and OLED brightness control.", "Removed legacy 550-line GopFramebuffer source patching in build-fuxi-legacy-display-27.py and synced KeyStoreProbe.cpp + AksDiagExport.h to full AKS SLS/data-identity/keybag parity."]
+findings = ["Integrated pure-kernel UniXNU/QcomDsiDcsDisplay for locked 120 Hz Samsung E6 OLED scanout (ProMotion disabled, zero 60 Hz fallback), DPU 9.0 UBWC 4.0 + QSEED4 scaling, hardware TE VBlank, and OLED brightness control.", "Removed legacy 550-line GopFramebuffer source patching in build-fuxi-legacy-display-27.py, synced KeyStoreProbe.cpp + AksDiagExport.h to full AKS SLS/data-identity/keybag parity, and switched LegacyDisplayProbe.cpp to extern native_legacy_panel_off matching NativeLegacyDisplay.late.o."]
 completion = ["Locked 120 Hz DPU 9.0 UBWC 4.0 scanout, HW VBlank, OLED dimming, and AKS keybag initialize cleanly."]
 limits = ["Panel runs strictly at locked 120 Hz without dynamic VRR/ProMotion switching."]
 next_action = ["Measure locked 120 Hz VBlank cadence and zero-tearing frame pacing on hardware."]
@@ -212,15 +212,20 @@ paths = ["drivers/AppleAuthStore", "scripts/build-fuxi-runtime.py", "scripts/pac
 inputs = ["Unified NGPUADD2 runtime addon (NativeMetal, AppleAuthStore, QcomCellularAgent, Wi-Fi/BT userspace, AppSync, video/sensor firmware), 16 KiB owner trust cache, 29 device XNU patches, and 195 GiB --skip-setup APFS Data seed."]
 configuration = ["appsync=1, ios-auth-compat=1, ios-store-compat=1, unixnu-fp-pager=1; 16 KiB page signing throughout."]
 procedure = ["Run scripts/package.sh --os ios-27.0.1-24A446-v57ap --uefi ../uefi-fuxi --edk2 ../uefi-fuxi/Mu_Basecore."]
-findings = ["Replaced ad-hoc Apple ID/HAL packaging scripts with unified scripts/build-fuxi-runtime.py powered by UniXNU/NativeMetal, UniXNU/AppleAuthStore (including kernel FairPlayPager), and UniXNU/QcomSdx70Baseband QcomCellularAgent.", "Verified all 126 XNU patches across arch (90), soc (2), os (5), and device (29) layers apply cleanly via git apply onto xnu-12377.121.6 with zero conflicts or duplicates."]
-completion = ["Single NGPUADD2 addon, 16K owner trust cache, 195 GiB OOBE-skipped Data seed, payload.img, and boot.img package cleanly."]
-limits = ["Full arm64e kernel/prelink/APFS packaging requires a macOS host with Xcode and iPhoneOS SDK."]
-next_action = ["Run end-to-end packaging on macos-26 CI and publish verified boot.img."]
+findings = ["Replaced ad-hoc Apple ID/HAL packaging scripts with unified scripts/build-fuxi-runtime.py powered by UniXNU/NativeMetal, UniXNU/AppleAuthStore (including kernel FairPlayPager), and UniXNU/QcomSdx70Baseband QcomCellularAgent.", "Verified all 126 XNU patches across arch (90), soc (2), os (5), and device (29) layers apply cleanly via git apply onto xnu-12377.121.6 with zero conflicts or duplicates.", "Added input-fingerprint runtime bundle caching (runtime-cache.json) to scripts/build-fuxi-runtime.py and documented the 6 reviewed V57AP USB host baseline refs (IOAccessoryManager and IOSerialFamily) in scripts/policies/ios-27.0.1-24A446-v57ap/prelink-regression.json.", "Full macos-26 CI run 51335587900 at b03fd85 passed end-to-end, producing boot-12gb.img (54,501,376 B, sha256 355460cc315bc6ae2b81edfb6a97271fa181cd1d1769e95b5846346ca80c33e8), payload.img (234,881,024 B, sha256 7265f384cc8917a3d8c6caa2b2579ff0dbab0743802a16c81c2c042c6e997904), kernel.macho (97,075,200 B, sha256 1b14daa5ff2452815f788e8fa55687526704b357af5b91039633bd59a6f6cea6), data.dbr (1,216,640 B, sha256 9dd77155039d28e626e5f23f3fa7d1d59c36b65d61aea2a6cc20d0843e909fe9), and package.manifest.json (18,055 B, sha256 34e8dfc53f42a4b09b373d5f9eaa0c6fddce296512d22801f62dca34334fb017)."]
+completion = ["Single NGPUADD2 addon, 16K owner trust cache, 195 GiB OOBE-skipped Data seed, payload.img, kernel.macho, and flashable 51.98 MiB boot-12gb.img built and verified green in CI run 51335587900."]
+limits = ["Full arm64e kernel/prelink/APFS packaging requires a macOS host with Xcode and iPhoneOS SDK; on-device boot verification awaits hardware."]
+next_action = ["Flash boot-12gb.img and userdata-fuxi-256gb-ios27.0.1-sparse.img to Xiaomi 13 12+256GB hardware."]
 
 [[area.evidence]]
 kind = "source"
 reference = "scripts/build-fuxi-runtime.py"
-result = "Unified 16K runtime addon builder for NativeMetal, AppleAuthStore, QcomCellularAgent, Wi-Fi/BT, AppSync, and firmware."
+result = "Unified 16K runtime addon builder with input-fingerprint cache for NativeMetal, AppleAuthStore, QcomCellularAgent, Wi-Fi/BT, AppSync, and firmware."
+
+[[area.evidence]]
+kind = "host"
+reference = "https://github.com/UniXNU/UniXNU-fuxi/actions/runs/51335587900"
+result = "Green macos-26 package CI (b03fd85): artifact images-ios-27.0.1-24A446-v57ap-16k-12gb (183,328,409 B), boot-12gb.img 54,501,376 B (<= 201,326,592 B)."
 
 [[area]]
 id = "diagnostics"
