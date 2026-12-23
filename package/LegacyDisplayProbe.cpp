@@ -143,7 +143,7 @@ volatile uint32_t native_legacy_dt_attached;
 volatile int native_legacy_unit_scale_status = -1;
 volatile uint32_t native_legacy_unit_scale_calls, native_legacy_chosen_scale, native_legacy_chosen_rotation;
 volatile uint32_t native_legacy_pm_stage, native_legacy_pm_calls, native_legacy_pm_callbacks, native_legacy_pm_ordinal;
-volatile uint32_t native_legacy_panel_off;
+extern volatile uint32_t native_legacy_panel_off;
 volatile uint32_t native_external_display_active;
 extern "C" void sheng_wait_display_ready(uint32_t timeout_ms) {
     uint32_t waited = 0u;
