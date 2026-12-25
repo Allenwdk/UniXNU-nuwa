@@ -29,3 +29,4 @@ fuxi-window-memory-excluded-ranges.patch
 fuxi-jetpack-cache-sandbox.patch
 native-ptrauth-null-portability.patch
 nuwa-zone-map-va.patch
+fuxi-cmcapture-v57-overlay.patch
