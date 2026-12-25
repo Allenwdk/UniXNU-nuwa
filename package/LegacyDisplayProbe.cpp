@@ -72,6 +72,7 @@ extern "C" volatile uint32_t native_legacy_direct[14];
 extern "C" volatile uint32_t native_legacy_formats[10];
 extern "C" volatile int32_t native_dpu9_stats[8] __attribute__((weak_import));
 extern "C" volatile uint32_t native_dpu9_ubwc_diag[10] __attribute__((weak_import));
+extern "C" void qcom_dpu9_fuxi_debug_snapshot(uint32_t out[14]) __attribute__((weak_import));
 extern "C" volatile uint64_t native_legacy_e1_stats[16];
 extern "C" volatile uint32_t native_gpu_dcvs[15];
 extern "C" volatile uint32_t native_gpu_dcvs_windows[8];
@@ -804,6 +805,13 @@ static void fuxiStallDiagThread(void *, wait_result_t) {
                        &native_gpu_irq_masked ? native_gpu_irq_masked : 0u,
                        &native_gpu_ifpc_last_fail ? native_gpu_ifpc_last_fail[0] : 0u,
                        &native_gpu_ifpc_last_fail ? (int)native_gpu_ifpc_last_fail[1] : 0);
+            }
+            if (&qcom_dpu9_fuxi_debug_snapshot) {
+                uint32_t ds[14] = {};
+                qcom_dpu9_fuxi_debug_snapshot(ds);
+                printf("[fuxi-snap-dpu t=%us] flush=%x/%x m3d=%x/%x dsc=%x/%x ar=%x te=%x cnt=%x cs=%u lm=%u p=%u f=%u l=%u\n",
+                       sec, ds[0], ds[1], ds[12], ds[7], ds[13], ds[8],
+                       ds[2], ds[4], ds[3], ds[5], ds[6], ds[9], ds[10], ds[11]);
             }
             if (&fuxi_cpufreq_snap_line) {
                 char cbuf[192];
