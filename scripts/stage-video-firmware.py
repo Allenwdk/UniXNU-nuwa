@@ -11,7 +11,7 @@ import shutil
 
 DEVICE = Path(os.environ.get('UNIXNU_DEVICE') or Path(__file__).resolve().parents[1]).resolve()
 VPU_BYTES = 2306664
-VPU_SHA256 = '94103850a492aef02590620313a9b45ab6314dcb08fe757b1d4fcc1a2586e03d'
+VPU_SHA256 = '00110b720a447846d8483302f6304b3987edbe8ac63cb1749b4eb0ef459f5615'
 
 
 def main() -> None:

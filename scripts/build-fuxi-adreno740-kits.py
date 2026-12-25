@@ -18,6 +18,7 @@ from kernel_target import TRIPLE
 #   - Legacy Xiaomi HyperOS a740_zap.mbn (when supplied out-of-band via FUXI_A740_ZAP_MBN)
 FUXI_ZAP_BYTES = 12088
 FUXI_ZAP_SHA256S = {
+    'cc84132cf50fc6186a5d8b2694a6cb41b22b6f98db7dfd182f477d99d87d76f0',  # nuwa OS3.0.312.0.WMBCNXM
     'c6e6297e05dd3e97d65fa230d9a19064a6a387fec9628246ef819ff480efa282',  # OS3.0.310.0.WMCCNXM
     '4d6dc27cd353e5833e18c7566e0d7f8d91e2357eb99dac1ff4915d7a581ed587',  # legacy HyperOS
 }

@@ -33,11 +33,11 @@ DEVICE = Path(os.environ.get('UNIXNU_DEVICE') or Path(__file__).resolve().parent
 CACHE_DIR = DEVICE / '.cache/firmware/fuxi'
 BOARD_PATH = DEVICE / 'board.toml'
 
-# Verified OS3.0.310.0.WMCCNXM firmware digests.
+# Verified nuwa OS3.0.312.0.WMBCNXM firmware digests.
 PINNED_FILES = {
-    'a740_zap.mbn': (12088, 'c6e6297e05dd3e97d65fa230d9a19064a6a387fec9628246ef819ff480efa282'),
-    'vpu30_4v.mbn': (2306664, '94103850a492aef02590620313a9b45ab6314dcb08fe757b1d4fcc1a2586e03d'),
-    'CAMERA_ICP.mbn': (520856, '30da931f0c4371c34e144e072774708537218c999c51de472e02b1d88f1c72f1'),
+    'a740_zap.mbn': (12088, 'cc84132cf50fc6186a5d8b2694a6cb41b22b6f98db7dfd182f477d99d87d76f0'),
+    'vpu30_4v.mbn': (2306664, '00110b720a447846d8483302f6304b3987edbe8ac63cb1749b4eb0ef459f5615'),
+    'CAMERA_ICP.mbn': (520856, '3932e860ae774fc3e9e682ab5708b8dd913d02c4eaff28ab38e5952def9cd83d'),
     'a740_sqe.fw': (76724, '96fee336424b139100fc60b5b45a907360e4b3936d7e1d00406b9bd80ca48473'),
     'gmu_gen70200.bin': (66844, '1a2a419c39046d3141fc5fed5aa7f971de2db40cc7a1d89693c3e26fad64dd98'),
     'qca/hmtbtfw20.tlv': (None, 'e757354efe4af4260b47ca98da9023e8d90120f3652e836dfb2b72c5d9fb2720'),

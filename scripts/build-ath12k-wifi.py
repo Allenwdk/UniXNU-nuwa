@@ -108,7 +108,8 @@ keep.update({'_nw_wifi_awdl_set_events', '_nw_wifi_awdl_configure', '_nw_wifi_aw
 keep.add('_nw_wifi_set_platform')
 objs = [o for _, o, _ in jobs]
 names = set()
-llvm = Path(subprocess.run(['brew', '--prefix', 'llvm'], check=True, capture_output=True, text=True).stdout.strip()) / 'bin'
+import shutil
+llvm = Path(shutil.which('llvm-objcopy')).parent if shutil.which('llvm-objcopy') else Path(subprocess.run(['brew', '--prefix', 'llvm'], check=True, capture_output=True, text=True).stdout.strip()) / 'bin'
 for o in raw_objects:
     r = subprocess.run([str(llvm / 'llvm-nm'), '-g', '--defined-only', str(o)], check=True, capture_output=True, text=True)
     for line in r.stdout.splitlines():

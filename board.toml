@@ -7,7 +7,7 @@ soc = "SM8550"
 soc_source = "sm8550"
 os_profile = "ios-27.0.1-24A446-v57ap"
 description = "Xiaomi 13 Pro (nuwa) SM8550 (24GB/512GB)"
-kit = "nuwa"
+kit = "fuxi"
 
 [arch]
 # 16 KiB CPU + 4 KiB GPU hybrid mode (matching UniXNU-sheng).

@@ -295,7 +295,7 @@ def main():
 
     macos_sdk = Path(run(['xcrun', '--sdk', 'macosx', '--show-sdk-path'], text=True).strip())
     ios_sdk = Path(run(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip())
-    llvm = Path(run(['brew', '--prefix', 'llvm'], text=True).strip()) / 'bin'
+    llvm = Path(shutil.which("llvm-objcopy")).parent if shutil.which("llvm-objcopy") else (Path(os.environ["CROSS_CLANG"]).parent if os.environ.get("CROSS_CLANG") else Path(run(["brew", "--prefix", "llvm"], text=True).strip()) / "bin")
 
     # 1. Stage public IOHIDFamily headers + TargetConditionals + IOHIDEventTypes.h (for IOHIDEvent::ambientLightSensorEvent).
     include = OUT / 'headers/include'
@@ -310,6 +310,27 @@ def main():
         for h in sorted(src_dir.glob('*.h')):
             shutil.copyfile(h, dst_dir / h.name)
     shutil.copyfile(macos_sdk / 'usr/include/TargetConditionals.h', include / 'TargetConditionals.h')
+    # On Linux the xcrun shim points at fakeroot without macOS SDK IOKit/graphics & HIDDriverKit headers.
+    uke_hid_inc = Path('/home/allenwdk/UniXNU/UniXNU/out/uke/ipados-27.0.1-24A446/uke_ipados27/tree/build/sheng-hid-input/headers/include')
+    host_mac_sdk = Path('/home/allenwdk/UniXNU/.cache/sdks/MacOSX26.1.sdk/System/Library/Frameworks/Kernel.framework/Versions/A/Headers')
+    for sub in ('IOKit/graphics', 'HIDDriverKit', 'IOKit/storage', 'IOKit/hidevent'):
+        dst = include / sub
+        if (host_mac_sdk / sub).is_dir():
+            shutil.copytree(host_mac_sdk / sub, dst, dirs_exist_ok=True)
+        if (uke_hid_inc / sub).is_dir():
+            shutil.copytree(uke_hid_inc / sub, dst, dirs_exist_ok=True)
+    # Also ensure IOKit/hid/IOHIDDevice.h & friends don't miss anything from Kernel.framework
+    gfx_dst = include / 'IOKit/graphics/IOGraphicsTypes.h'
+    if not gfx_dst.is_file():
+        for cand in (
+            macos_sdk / 'System/Library/Frameworks/Kernel.framework/Versions/A/Headers/IOKit/graphics/IOGraphicsTypes.h',
+            macos_sdk / 'System/Library/Frameworks/IOKit.framework/Versions/A/Headers/graphics/IOGraphicsTypes.h',
+            Path('/home/allenwdk/UniXNU/.cache/sdks/MacOSX26.1.sdk/System/Library/Frameworks/Kernel.framework/Versions/A/Headers/IOKit/graphics/IOGraphicsTypes.h'),
+        ):
+            if cand.is_file():
+                gfx_dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(cand, gfx_dst)
+                break
     (include / 'IOKit/hid/IOHIDEventTypes.h').write_text(
         '#ifndef _IOKIT_HID_IOHIDEVENTTYPES_H\n'
         '#define _IOKIT_HID_IOHIDEVENTTYPES_H\n'

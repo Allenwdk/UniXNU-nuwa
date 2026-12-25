@@ -10,7 +10,7 @@ import shutil
 
 DEVICE = Path(os.environ.get('UNIXNU_DEVICE') or Path(__file__).resolve().parents[1]).resolve()
 CAMERA_ICP_BYTES = 520856
-CAMERA_ICP_SHA256 = '30da931f0c4371c34e144e072774708537218c999c51de472e02b1d88f1c72f1'
+CAMERA_ICP_SHA256 = '3932e860ae774fc3e9e682ab5708b8dd913d02c4eaff28ab38e5952def9cd83d'
 FIRMWARE_PREFIX = 'firmware'
 REL_PATH = Path('qcom/sm8550/fuxi/CAMERA_ICP.mbn')
 

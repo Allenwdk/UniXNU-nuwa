@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import struct
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -133,7 +134,7 @@ run(['xcrun', 'clang', '-target', TRIPLE, '-isysroot', sdk, '-c', asm, '-o', OUT
 run(['xcrun', 'clang', '-target', TRIPLE, '-isysroot', sdk, '-c', OUT / 'original-addresses.S', '-o', OUT / 'original-addresses.o'])
 binding_objects = [OUT / 'original-bindings.o', OUT / 'original-addresses.o']
 
-llvm = Path(run(['brew', '--prefix', 'llvm'], text=True).strip()) / 'bin'
+llvm = Path(shutil.which("llvm-objcopy")).parent if shutil.which("llvm-objcopy") else (Path(os.environ["CROSS_CLANG"]).parent if os.environ.get("CROSS_CLANG") else Path(run(["brew", "--prefix", "llvm"], text=True).strip()) / "bin")
 late = OUT / 'NativeAdrenoAccelerator.late.o'
 run([llvm / 'llvm-objcopy', '--remove-section=__DATA,__mod_init_func',
      '--globalize-symbol=__GLOBAL__sub_I_NativeAdrenoAccelerator.cpp', obj, late])
