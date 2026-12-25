@@ -1170,15 +1170,16 @@ void native_legacy_display_late_probe(void) {
                     const char type[] = "display-subsystem";
                     OSData *data = OSData::withBytes(type, sizeof(type));
                     if (displayTreeParent && data && nub->setProperty("device_type", data)) {
-                        // Xiaomi 13 (fuxi) 6.36" panel active width is 66.28 mm (1080x2400 -> 414 ppi,
-                        // 1125x2436 -> 431 ppi, 1206x2622 V57AP virtual canvas -> 462 ppi). Derive
+                        // Xiaomi 13 Pro (nuwa) 6.73" panel active width is 70.1 mm per live-fdt.dts
+                        // (qcom,mdss-pan-physical-width-dimension = 0x2bd = 701 tenths of mm; DTSI 70 mm):
+                        // 1440x3200 -> 522 ppi, 1206x2622 V57AP virtual canvas -> 437 ppi. Derive
                         // dot-pitch from the actual active console width (video.v_width, overridable
                         // via fuxi-canvas=) so IOMFB, MobileGestalt main-screen-pitch, and
                         // UIScreen._nativePointsPerMillimeter match hardware.
                         unsigned canvasW = static_cast<unsigned>(video.v_width);
                         PE_parse_boot_argn("fuxi-canvas", &canvasW, sizeof(canvasW));
                         if (!canvasW || canvasW > 16384u) canvasW = static_cast<unsigned>(video.v_width);
-                        const uint32_t dotPitch = (canvasW * 254u + 331u) / 663u;
+                        const uint32_t dotPitch = (canvasW * 254u + 350u) / 701u;
                         if (OSData *pitchData = OSData::withBytes(&dotPitch, sizeof(dotPitch))) {
                             nub->setProperty("dot-pitch", pitchData);
                             pitchData->release();

@@ -25,7 +25,7 @@ extern "C" {
 #define SHENG_BATTMGR_PROP_CHARGE_CURRENT 12u
 #define SHENG_BATTMGR_FCC_MIN_UA 300000u
 #define SHENG_BATTMGR_FCC_DEFAULT_UA 12200000u /* Xiaomi 13 67 W MiPPS max FCC */
-#define SHENG_BATTMGR_SHUTDOWN_MV 3150         /* Official MiCode fuxi shutdown-voltage */
+#define SHENG_BATTMGR_SHUTDOWN_MV 3350         /* Official Xiaomi 13 Pro (nuwa) live-fdt shutdown-voltage */
 #define SHENG_BATTMGR_THERMAL_MAX_DEFAULT 15u  /* Official fuxi num_thermal_levels = 16 (0..15) */
 #define SHENG_BATTMGR_INPUT_SUSPEND 0x2au
 #define SHENG_BATTMGR_WLS_THERMAL_LEVEL 0x47u  /* XM_PROP_WLSCHARGE_CONTROL_LIMIT (0..15) */

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Pure-kernel audio & haptics backend for Xiaomi 13 (fuxi, SM8550):
 //   - NativeIOA2Audio (IOAudio2Device: Speaker, Receiver, HPMic, Actuator -> CoreAudio / CoreHaptics)
-//   - QcomCs35l41Audio (dual CS35L41 amps on QUP2 SE0 0x42/0x40, reset eGPIO 182/183, GPIO 68 earpiece switch)
+//   - QcomCs35l41Audio (dual CS35L41 amps on QUP2 SE0 0x42/0x40, reset eGPIO 182/183; optional GPIO 68 earpiece switch when QCOM_CS35L41_HAS_RCV_SWITCH_GPIO=1)
 //   - QcomPmicHaptics (PM8550B HAP525_HV LRA wired directly via NativeIOA2ActuatorOps)
 //   - AudioReach GPR playback/capture + VCPM cellular voice call callbacks (QcomSdx70Baseband)
 //   - WCD9385 TX SoundWire microphone bring-up (AMIC1 / MICBIAS1 / ldob15 + bobb1)
@@ -147,7 +147,9 @@ struct Audio {
     Region txMacro;
     Region pins[16];
     unsigned pinCount;
+#if QCOM_CS35L41_HAS_RCV_SWITCH_GPIO
     Region rcvSwitchPin;
+#endif
     Region resetPins[2];
     GeniI2c bus;
     QcomCs35l41Controller amps;
@@ -330,10 +332,12 @@ int cs35I2cXfer(void *, uint8_t addr, const uint8_t *tx, uint32_t txLen, uint8_t
 }
 
 int cs35GpioSet(void *, uint32_t gpio, bool high) {
+#if QCOM_CS35L41_HAS_RCV_SWITCH_GPIO
     if (gpio == QCOM_CS35L41_RCV_SWITCH_GPIO && gAudio.rcvSwitchPin.va) {
         wr32(gAudio.rcvSwitchPin.va, 4, high ? (1u << 1) : 0u);
         return 0;
     }
+#endif
     if (gpio == QCOM_CS35L41_RST_GPIO_TOP && gAudio.resetPins[0].va) {
         wr32(gAudio.resetPins[0].va, 4, high ? (1u << 1) : 0u);
         return 0;
@@ -428,10 +432,12 @@ bool setupPins() {
         wr32(gAudio.resetPins[i].va, 4, 0);
         wr32(gAudio.resetPins[i].va, 0, (1u << 12) | (1u << 9)); // eGPIO enable + output
     }
+#if QCOM_CS35L41_HAS_RCV_SWITCH_GPIO
     if (mapRegion(kTlmm + tb_tlmm_ctl(QCOM_CS35L41_RCV_SWITCH_GPIO), 0x1000, gAudio.rcvSwitchPin)) {
         wr32(gAudio.rcvSwitchPin.va, 4, 0);        // default speaker mode (LOW)
         wr32(gAudio.rcvSwitchPin.va, 0, 1u << 9);  // GPIO output
     }
+#endif
     IOSleep(2);
     for (unsigned i = 0; i < 2; ++i) wr32(gAudio.resetPins[i].va, 4, 1u << 1);
     IOSleep(3);

@@ -265,7 +265,7 @@ confirm_args = ["data-reset=1", "data-reset=2"]
 
 [payload.adt]
 unique_chip_id = "required"
-owned_memory_size = "0x200000000"
+owned_memory_size = "0x400000000"
 owned_memory_excluded_ranges = 64
 owned_memory_outside_ranges = 64
 owned_memory_outside_reserved = ["0xd0000000:0x70000"]
@@ -312,8 +312,8 @@ model = "V57AP"
 "ui-pip" = 1
 
 [adt.product.bytes]
-# 24/1 (24.0 pt = 72 px @3x) physical bezel alignment for Xiaomi 13 OLED.
-"display-corner-radius" = "1800000001000000"
+# 39/1 (39.0 pt = 117 px @3x) physical bezel alignment for Xiaomi 13 Pro (nuwa) OLED (140 px @ 1440 -> 117.25 px @ 1206).
+"display-corner-radius" = "2700000001000000"
 
 [adt.buttons.string]
 compatible = "buttons"

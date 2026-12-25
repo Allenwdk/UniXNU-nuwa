@@ -32,13 +32,13 @@
 
     memory@80000000 {
         device_type = "memory";
-        // Single contiguous XNU handoff window: start with 8 GiB slice 0x8c0004000..0xac0004000
+        // Single contiguous XNU handoff window: 16 GiB slice 0x8c0004000..0xcc0004000
         // inside the contiguous 21 GiB high DRAM bank 0x8c0000000..0xdfffff000 on 24 GB nuwa
-        // (top kernel reserved: 0xddb900000..0xdfffff000; up to 16 GiB fits with >4.4 GiB margin).
+        // (top kernel reserved: 0xddb900000..0xdfffff000; >4.4 GiB margin above window).
         // Full live RAM banks: 0x80000000+0xe00000, 0x811d0000+0x56e30000,
         // 0xd8140000+0x20000, 0xe7cb0000+0x18350000, 0x880000000+0x35b00000,
         // 0x8b5d00000+0x1e00000, 0x8c0000000+0x140000000, 0xa00000000+0x400000000.
-        reg = <0x8 0xc0004000 0x2 0x00000000>;
+        reg = <0x8 0xc0004000 0x4 0x00000000>;
     };
 
     reserved-memory {

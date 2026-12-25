@@ -365,10 +365,10 @@ def main():
     sdk_kernel = macos_sdk / 'System/Library/Frameworks/Kernel.framework/Versions/A/Headers'
 
     # 2. Pure-kernel HID stack: NativeHidInput (digitizer) + FuxiHidButtons + QcomQshHidService (sensors + ALS).
-    #    Only touch-edge geometry is tuned for Xiaomi 13 (1080x2400 @3x portrait); zero inline sensor hacks.
+    #    Only touch-edge geometry is tuned for Xiaomi 13 Pro (1440x3200 @3x portrait); zero inline sensor hacks.
     nhi_src_text = (sheng_hid_dir / 'NativeHidInput.cpp').read_text()
     old_edge = 'static const int32_t kEdgeX=48*65536/3048,kEdgeY=48*65536/2032;'
-    new_edge = 'static const int32_t kEdgeX=72*65536/1080,kEdgeY=96*65536/2400;'
+    new_edge = 'static const int32_t kEdgeX=72*65536/1440,kEdgeY=96*65536/3200;'
     require(old_edge in nhi_src_text, 'NativeHidInput.cpp missing expected kEdgeX/kEdgeY line')
     staged_nhi = OUT / 'NativeHidInput.cpp'
     staged_nhi.write_text(nhi_src_text.replace(old_edge, new_edge, 1))

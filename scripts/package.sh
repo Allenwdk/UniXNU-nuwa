@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# UniXNU-fuxi packaging entrypoint.
+# UniXNU-nuwa packaging entrypoint.
 # Builds and packages boot.img, payload.img, kernel.macho and package.manifest.json
-# via UniXNU's "unixnu release" pipeline for Xiaomi 13 (fuxi, SM8550).
+# via UniXNU's "unixnu release" pipeline for Xiaomi 13 Pro (nuwa, SM8550).
 set -euo pipefail
 
 usage() {
@@ -12,8 +12,8 @@ Options:
   --os <PROFILE>          Target OS profile (default: ios-27.0.1-24A446-v57ap).
   --unixnu <path>         Path to UniXNU checkout (overrides UNIXNU_ROOT and board.toml).
   --page-size <16k|4k>    CPU page size (default: 16k; GPU SMMU always uses 4 KiB pages).
-  --ram <12gb|8gb|all>    UEFI RAM memory-map target (default: 12gb).
-  --uefi <path>           Path to uefi-fuxi checkout (forwarded to unixnu).
+  --ram <24gb|16gb|12gb|8gb|all>  UEFI RAM memory-map target (default: 24gb).
+  --uefi <path>                   Path to uefi-nuwa checkout (forwarded to unixnu).
   --init-data             Create a new installation Data seed if none exists (forwarded).
   --skip-extract          Skip official HyperOS ROM firmware download/extraction.
   --dry-run               Print resolved paths and command without building.
@@ -25,10 +25,10 @@ EOF
 }
 
 DEVICE=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-OS_PROFILE="${FUXI_OS_PROFILE:-ios-27.0.1-24A446-v57ap}"
+OS_PROFILE="${NUWA_OS_PROFILE:-ios-27.0.1-24A446-v57ap}"
 UNIXNU_ARG="${UNIXNU_ROOT:-}"
 PAGE_SIZE_RAW="${UNIXNU_PAGE_SIZE:-16k}"
-RAM_RAW="${FUXI_RAM_GB:-12gb}"
+RAM_RAW="${NUWA_RAM_GB:-24gb}"
 UEFI_ARG="${UNIXNU_UEFI:-}"
 INIT_DATA=0
 SKIP_EXTRACT=0
@@ -64,7 +64,7 @@ while [ $# -gt 0 ]; do
       PAGE_SIZE_RAW="${1#*=}"; shift
       ;;
     --ram)
-      [ $# -ge 2 ] || { echo "error: --ram requires 12gb, 8gb, or all" >&2; exit 2; }
+      [ $# -ge 2 ] || { echo "error: --ram requires 24gb, 16gb, 12gb, 8gb, or all" >&2; exit 2; }
       RAM_RAW="$2"; shift 2
       ;;
     --ram=*)
@@ -117,6 +117,14 @@ case "$PAGE_SIZE_RAW" in
 esac
 
 case "$RAM_RAW" in
+  24|24gb|24GB)
+    RAM_LABEL="24gb"
+    RAM_TARGETS=(24)
+    ;;
+  16|16gb|16GB)
+    RAM_LABEL="16gb"
+    RAM_TARGETS=(16)
+    ;;
   12|12gb|12GB)
     RAM_LABEL="12gb"
     RAM_TARGETS=(12)
@@ -127,10 +135,10 @@ case "$RAM_RAW" in
     ;;
   all|ALL)
     RAM_LABEL="all"
-    RAM_TARGETS=(12 8)
+    RAM_TARGETS=(24 16 12 8)
     ;;
   *)
-    echo "error: unsupported --ram '${RAM_RAW}' (expected 12gb, 8gb, or all)" >&2
+    echo "error: unsupported --ram '${RAM_RAW}' (expected 24gb, 16gb, 12gb, 8gb, or all)" >&2
     exit 2
     ;;
 esac
@@ -157,13 +165,13 @@ esac
 export UNIXNU_PAGE_SIZE="$PAGE_SIZE_BYTES"
 export UNIXNU_GPU_BACKEND="native"
 export UNIXNU_UNIQUE_CHIP_ID="${UNIXNU_UNIQUE_CHIP_ID:-00000001}"
-export FUXI_RAM_GB="$PRIMARY_RAM_GB"
+export NUWA_RAM_GB="$PRIMARY_RAM_GB"
 if [ -n "${UNIXNU_FIRMWARE_DEFINES:-}" ]; then
   BASE_FW_DEFINES="${UNIXNU_FIRMWARE_DEFINES},"
 else
   BASE_FW_DEFINES=""
 fi
-export UNIXNU_FIRMWARE_DEFINES="${BASE_FW_DEFINES}FUXI_RAM_GB=${PRIMARY_RAM_GB}"
+export UNIXNU_FIRMWARE_DEFINES="${BASE_FW_DEFINES}NUWA_RAM_GB=${PRIMARY_RAM_GB}"
 
 RELEASE_ARGS=(release -D "$DEVICE" --os "$OS_PROFILE" --gpu-backend native)
 [ -n "$UEFI_ARG" ] && RELEASE_ARGS+=(--uefi "$UEFI_ARG")
@@ -176,7 +184,7 @@ if [ "$DRY_RUN" = 1 ]; then
   echo "os:            $OS_PROFILE"
   echo "page_size:     $PAGE_SIZE_LABEL ($PAGE_SIZE_BYTES bytes)"
   echo "gpu_backend:   native"
-  echo "ram_target:    $RAM_LABEL (FUXI_RAM_GB=${RAM_TARGETS[*]})"
+  echo "ram_target:    $RAM_LABEL (NUWA_RAM_GB=${RAM_TARGETS[*]})"
   echo "skip_extract:  $SKIP_EXTRACT"
   echo "command:       python3 $ROOT/unixnu ${RELEASE_ARGS[*]}"
   exit 0
@@ -191,7 +199,7 @@ if [ "$NO_DEPS" = 0 ] && [ ! -d "$DEVICE/drivers/Ath12kWifi/deps/linux" ]; then
   fi
 fi
 
-# Zero-config official Xiaomi 13 HyperOS ROM firmware download & extraction.
+# Zero-config official Xiaomi 13 Pro HyperOS ROM firmware download & extraction.
 if [ "$SKIP_EXTRACT" = 0 ]; then
   python3 "$DEVICE/scripts/download-fuxi-firmware.py" --device "$DEVICE"
   python3 "$DEVICE/scripts/extract-fuxi-firmware.py" --device "$DEVICE" --delete-archive
@@ -199,7 +207,7 @@ fi
 
 python3 "$ROOT/unixnu" "${RELEASE_ARGS[@]}"
 
-WORK_DIR="$ROOT/out/fuxi/$OS_PROFILE/fuxi"
+WORK_DIR="$ROOT/out/nuwa/$OS_PROFILE/nuwa"
 INPLACE_SHIM=""
 if [ -n "$UEFI_ARG" ] && [ -f "$UEFI_ARG/BootShim/InPlace.S" ]; then
   INPLACE_SHIM="$UEFI_ARG/BootShim/InPlace.S"
@@ -210,8 +218,8 @@ if [ -f "$WORK_DIR/boot/boot.img" ]; then
   fi
   cp -f "$WORK_DIR/boot/boot.img" "$WORK_DIR/boot/boot-${PRIMARY_RAM_GB}gb.img"
   for RAM_GB in "${RAM_TARGETS[@]:1}"; do
-    export FUXI_RAM_GB="$RAM_GB"
-    export UNIXNU_FIRMWARE_DEFINES="${BASE_FW_DEFINES}FUXI_RAM_GB=${RAM_GB}"
+    export NUWA_RAM_GB="$RAM_GB"
+    export UNIXNU_FIRMWARE_DEFINES="${BASE_FW_DEFINES}NUWA_RAM_GB=${RAM_GB}"
     FW_ARGS=(build firmware -D "$DEVICE" --os "$OS_PROFILE" --skip-preflight)
     IMG_ARGS=(bootimg -D "$DEVICE" --os "$OS_PROFILE" -o "$WORK_DIR/boot/boot-${RAM_GB}gb.img")
     if [ -n "$UEFI_ARG" ]; then

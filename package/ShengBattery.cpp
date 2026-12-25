@@ -607,7 +607,7 @@ class AppleSmartBattery : public IOPMPowerSource {
             for (unsigned i = 0; i < len; ++i) { h ^= p[i]; h *= 1099511628211ULL; }
             snprintf(serialBuf, sizeof(serialBuf), "FUXI%012llX", (unsigned long long)(h & 0xffffffffffffULL));
         } else {
-            snprintf(serialBuf, sizeof(serialBuf), "FUXIBP4G4500");
+            snprintf(serialBuf, sizeof(serialBuf), "NUWABP4G4820");
         }
         if (chosen) chosen->release();
     }
