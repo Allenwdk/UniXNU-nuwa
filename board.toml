@@ -2,22 +2,22 @@ schema_version = 2
 
 [board]
 example = false
-name = "fuxi"
+name = "nuwa"
 soc = "SM8550"
 soc_source = "sm8550"
 os_profile = "ios-27.0.1-24A446-v57ap"
-description = "Xiaomi 13 (fuxi) SM8550"
-kit = "fuxi"
+description = "Xiaomi 13 Pro (nuwa) SM8550 (24GB/512GB)"
+kit = "nuwa"
 
 [arch]
 # 16 KiB CPU + 4 KiB GPU hybrid mode (matching UniXNU-sheng).
 page_size = 16384
 
 [userdata]
-# 12+256GB Xiaomi 13 (fuxi) LUN 0 userdata partition (4096-byte LBAs), targeted directly
+# 24+512GB Xiaomi 13 Pro (nuwa) LUN 0 userdata partition (4096-byte LBAs), verified live via sysfs
 # via upstream UniXNU/ShengUfs.
 first_lba = 3110976
-last_lba = 62165000
+last_lba = 124331002
 lba_bytes = 4096
 
 [components]
@@ -43,7 +43,7 @@ include = [
 ]
 
 [kernel]
-defconfig = "fuxi_defconfig"
+defconfig = "nuwa_defconfig"
 archives = [
   "build-corecrypto-14.py",
   "build-corecrypto-14.py --namespace",
@@ -74,17 +74,17 @@ ShengHidInput = "device:scripts/build-fuxi-touch-hid-27.py"
 SoftwareAES = "device:scripts/build-fuxi-legacy-display-27.py"
 
 [device_tree]
-source = "device:dts/fuxi.dts"
+source = "device:dts/nuwa.dts"
 include_dirs = ["soc:dts"]
 
 [firmware]
-config = "fuxi"
-dsc = "Platforms/Xiaomi/fuxiPkg/fuxi.dsc"
-fd = "Build/fuxiPkg/{target}_CLANGPDB/FV/SILICIUM_UEFI.fd"
+config = "nuwa"
+dsc = "Platforms/Xiaomi/nuwaPkg/nuwa.dsc"
+fd = "Build/nuwaPkg/{target}_CLANGPDB/FV/SILICIUM_UEFI.fd"
 preflight = [
   "scripts/download-fuxi-firmware.py",
   "scripts/extract-fuxi-firmware.py --delete-archive",
-  "scripts/build-fuxi-dtb.py",
+  "scripts/build-nuwa-dtb.py",
 ]
 submodules = [
   "Common/Mu",
@@ -115,9 +115,9 @@ url = "https://bkt-sgp-miui-ota-update-alisgp.oss-ap-southeast-1.aliyuncs.com/OS
 bytes = 8392539293
 
 [firmware.defines]
-FUXI_RAM_GB = "12"
+NUWA_RAM_GB = "24"
 SOC_TYPE = "0"
-FUXI_VENDOR_HW = "0"
+NUWA_VENDOR_HW = "0"
 DEVICE_MODEL = "0"
 USE_CUSTOM_DISPLAY_DRIVER = "0"
 ENABLE_SECUREBOOT = "0"
@@ -125,7 +125,7 @@ MEMORY_PROTECTION = "TRUE"
 SHIP_MODE = "FALSE"
 
 [bootimg]
-dtb = "build/fuxi/fuxi.dtb"
+dtb = "build/nuwa/nuwa.dtb"
 max_image_bytes = 201326592
 
 [bootimg.image]
@@ -137,7 +137,7 @@ kernel_compression = "none"
 append_dtb = false
 
 [payload]
-volume = "FUXIESP"
+volume = "NUWAESP"
 size_mib = 224
 loader = "firmware"
 title = "UniXNU"
@@ -278,11 +278,11 @@ unixnu = "../UniXNU"
 boot_partition_bytes = 201326592
 
 [package.defconfig]
-"ios-27.0.1-24A446-v57ap" = "fuxi_defconfig"
+"ios-27.0.1-24A446-v57ap" = "nuwa_defconfig"
 
 [adt.root.string]
 "serial-number" = "LQPF2FPNR6"
-"mlb-serial-number" = "HPX244600QXFUXI17"
+"mlb-serial-number" = "HPX244600QXNUWA17"
 "model-number" = "MG484"
 "region-info" = "LL/A"
 "regulatory-model-number" = "A3258"
