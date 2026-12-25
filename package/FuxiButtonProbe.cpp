@@ -73,16 +73,38 @@ int findApid(uint32_t ppid) {
     return found;
 }
 // Both edges of the given interrupt bits, latched state cleared, then enabled in the peripheral.
+int spmiReadRetry(int apid, uint8_t reg, uint8_t *val) {
+    int rc = 0;
+    for (unsigned t = 0; t < 5; ++t) {
+        rc = br_read8(gObs.va, &gArb, apid, reg, val);
+        if (!rc) return 0;
+        if (rc != 1 && rc != 2) break;
+        IOSleep(5);
+    }
+    printf("[fuxi-buttons] spmi fail apid=%d reg=0x%x wr=0 rc=%d\n", apid, reg, rc);
+    return rc;
+}
+int spmiWriteRetry(int apid, uint8_t reg, uint8_t val) {
+    int rc = 0;
+    for (unsigned t = 0; t < 5; ++t) {
+        rc = br_write8(gChn.va, apid, reg, val);
+        if (!rc) return 0;
+        if (rc != 1 && rc != 2) break;
+        IOSleep(5);
+    }
+    printf("[fuxi-buttons] spmi fail apid=%d reg=0x%x wr=1 rc=%d\n", apid, reg, rc);
+    return rc;
+}
 int armPeripheral(int apid, uint8_t bits) {
     uint8_t type = 0, high = 0, low = 0;
-    int rc = br_read8(gObs.va, &gArb, apid, kSetType, &type);
-    if (!rc) rc = br_read8(gObs.va, &gArb, apid, kPolHigh, &high);
-    if (!rc) rc = br_read8(gObs.va, &gArb, apid, kPolLow, &low);
-    if (!rc) rc = br_write8(gChn.va, apid, kSetType, type | bits);
-    if (!rc) rc = br_write8(gChn.va, apid, kPolHigh, high | bits);
-    if (!rc) rc = br_write8(gChn.va, apid, kPolLow, low | bits);
-    if (!rc) rc = br_write8(gChn.va, apid, kLatchedClr, bits);
-    if (!rc) rc = br_write8(gChn.va, apid, kEnSet, bits);
+    int rc = spmiReadRetry(apid, kSetType, &type);
+    if (!rc) rc = spmiReadRetry(apid, kPolHigh, &high);
+    if (!rc) rc = spmiReadRetry(apid, kPolLow, &low);
+    if (!rc) rc = spmiWriteRetry(apid, kSetType, type | bits);
+    if (!rc) rc = spmiWriteRetry(apid, kPolHigh, high | bits);
+    if (!rc) rc = spmiWriteRetry(apid, kPolLow, low | bits);
+    if (!rc) rc = spmiWriteRetry(apid, kLatchedClr, bits);
+    if (!rc) rc = spmiWriteRetry(apid, kEnSet, bits);
     if (!rc) *apidReg(apid, kAccEnable) = 1;
     return rc;
 }

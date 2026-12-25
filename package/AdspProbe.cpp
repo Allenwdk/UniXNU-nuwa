@@ -374,10 +374,45 @@ void copyToDevice(volatile uint8_t *dst, const uint8_t *src, size_t len) {
     }
     for (; len; --len) *dst++ = *src++;
 }
+// Map at most 4 MiB at a time so large PIL carveouts (70.5 MiB ADSP) never fail on
+// fragmented or tight kmem_data_shared_range VA space.
+static bool writeDeviceChunked(uint64_t phys, const uint8_t *src, size_t len, uint64_t base, uint64_t size, unsigned segIdx, bool zero) {
+    constexpr uint64_t kPageMask = 0x3fffull;
+    constexpr size_t kMaxMap = 4u * 1024u * 1024u;
+    size_t done = 0;
+    while (done < len) {
+        const uint64_t cur = phys + done;
+        if (cur < base || cur >= base + size) return false;
+        size_t n = len - done;
+        if (n > kMaxMap) n = kMaxMap;
+        if (n > (size_t)((base + size) - cur)) n = (size_t)((base + size) - cur);
+        const uint64_t mapBase = cur & ~kPageMask;
+        const uint64_t mapOff = cur - mapBase;
+        const uint64_t mapLen = (mapOff + n + kPageMask) & ~kPageMask;
+        Window w = {};
+        if (!mapWindow(w, mapBase, mapLen, kIOMapWriteCombineCache)) {
+            printf("[fuxi-adsp] map chunk failed seg=%u pa=%#llx len=%#llx\n",
+                   segIdx, (unsigned long long)mapBase, (unsigned long long)mapLen);
+            return false;
+        }
+        volatile uint8_t *dst = w.va + mapOff;
+        if (zero) {
+            volatile uint8_t *z = dst;
+            uint64_t left = n;
+            for (; left && ((uintptr_t)z & 7); --left) *z++ = 0;
+            for (; left >= 8; left -= 8, z += 8) *reinterpret_cast<volatile uint64_t *>(z) = 0;
+            for (; left; --left) *z++ = 0;
+        } else {
+            copyToDevice(dst, src + done, n);
+        }
+        __asm__ volatile("dsb sy" ::: "memory");
+        unmap(w);
+        done += n;
+    }
+    return true;
+}
 int loadSegments(Image &image, uint64_t base, uint64_t size) {
     if (!gLoadBegan) gLoadBegan = mach_absolute_time();
-    Window region = {};
-    if (!mapWindow(region, base, size, kIOMapWriteCombineCache)) return -12;
     constexpr size_t kChunk = 256 * 1024;
     uint8_t *bounce = static_cast<uint8_t *>(IOMallocData(kChunk));
     int rc = bounce ? 0 : -12;
@@ -390,21 +425,16 @@ int loadSegments(Image &image, uint64_t base, uint64_t size) {
         ++loadedSegs;
         {char t[64]; snprintf(t, sizeof t, "seg %u/%u at %#llx %lluKiB", i, image.mdt.count, (unsigned long long)at,
                               (unsigned long long)(s.file_size >> 10)); note("probe: ", t);}
-        volatile uint8_t *to = region.va + at;
         for (uint64_t done = 0; !rc && done < s.file_size;) {
             const size_t n = s.file_size - done < kChunk ? (size_t)(s.file_size - done) : kChunk;
             if (sheng_fw_read(image.file, s.file_offset + done, bounce, n)) {rc = -5; break;}
-            copyToDevice(to + done, bounce, n);
+            if (!writeDeviceChunked(base + at + done, bounce, n, base, size, i, false)) {rc = -12; break;}
             done += n;
         }
         if (!rc && s.memory_size > s.file_size) {
             // fuxi round 21: not bzero (DC ZVA, which a device/write-combine mapping does not take: round 20 stopped here)
             {char t[64]; snprintf(t, sizeof t, "seg %u/%u zero %lluKiB", i, image.mdt.count, (unsigned long long)((s.memory_size - s.file_size) >> 10)); note("probe: ", t);}
-            volatile uint8_t *z = to + s.file_size;
-            uint64_t left = s.memory_size - s.file_size;
-            for (; left && ((uintptr_t)z & 7); --left) *z++ = 0;
-            for (; left >= 8; left -= 8, z += 8) *reinterpret_cast<volatile uint64_t *>(z) = 0;
-            for (; left; --left) *z++ = 0;
+            if (!writeDeviceChunked(base + at + s.file_size, nullptr, (size_t)(s.memory_size - s.file_size), base, size, i, true)) {rc = -12; break;}
         }
     }
     __asm__ volatile("dsb sy" ::: "memory");
@@ -414,7 +444,6 @@ int loadSegments(Image &image, uint64_t base, uint64_t size) {
                (unsigned long long)(ns / 1000000));
     }
     if (bounce) IOFreeData(bounce, kChunk);
-    unmap(region);
     return rc;
 }
 
