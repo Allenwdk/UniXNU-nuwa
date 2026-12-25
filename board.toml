@@ -111,8 +111,8 @@ packages = [
 ]
 
 [firmware.image]
-url = "https://bkt-sgp-miui-ota-update-alisgp.oss-ap-southeast-1.aliyuncs.com/OS3.0.310.0.WMCCNXM/fuxi_images_OS3.0.310.0.WMCCNXM_20261016.0000.00_16.0_cn_a37b5712e9.tgz"
-bytes = 8392539293
+url = "https://bkt-sgp-miui-ota-update-alisgp.oss-ap-southeast-1.aliyuncs.com/OS3.0.312.0.WMBCNXM/nuwa_images_OS3.0.312.0.WMBCNXM_20260922.0000.00_16.0_cn_a6a9927cc0.tgz"
+bytes = 8278821545
 
 [firmware.defines]
 NUWA_RAM_GB = "24"

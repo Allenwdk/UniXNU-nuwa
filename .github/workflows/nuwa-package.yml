@@ -1,0 +1,192 @@
+name: nuwa-package
+
+# Builds Xiaomi 13 Pro (nuwa, SM8550, 24GB/512GB) iOS 27.0.1 (24A446, V57AP)
+# on GitHub-hosted macos-26 using Apple clang, producing both bootable artifacts
+# and the Apple-clang fileset-reference kernel for local Linux builds.
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Build scope: kernel-and-uefi (fast reference + FD) or full-payload (with Data seed)"
+        type: choice
+        options: ["kernel-and-uefi", "full-payload"]
+        default: "kernel-and-uefi"
+      unique_chip_id:
+        description: "Optional 16-hex-digit platform seed (empty: default 0000000000000001)"
+        type: string
+        default: ""
+      ios_air_cache:
+        description: "Precompile iOS AIR shader cache (full-payload only)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 240
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      OS_PROFILE: ios-27.0.1-24A446-v57ap
+      WORK_DIR: UniXNU/out/nuwa/ios-27.0.1-24A446-v57ap/nuwa
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: device
+          submodules: recursive
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: 4a9aab78
+          path: UniXNU
+          submodules: recursive
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/NativeMetal
+          ref: 13fdbead63070f54d7f0a95dfbbac80874fc1c81
+          path: NativeMetal
+      - uses: actions/checkout@v4
+        with:
+          repository: Allenwdk/uefi-nuwa
+          ref: main
+          path: uefi-nuwa
+          submodules: false
+          clean: false
+
+      - name: select Xcode
+        run: |
+          XCODE_DEV=""
+          if [ -d "/Applications/Xcode_26.6.app/Contents/Developer" ]; then
+            XCODE_DEV="/Applications/Xcode_26.6.app/Contents/Developer"
+          else
+            LATEST_26=$(ls -d /Applications/Xcode_26.*.app 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -n "$LATEST_26" ] && [ -d "$LATEST_26/Contents/Developer" ]; then
+              XCODE_DEV="$LATEST_26/Contents/Developer"
+            elif [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
+              XCODE_DEV="/Applications/Xcode.app/Contents/Developer"
+            fi
+          fi
+          [ -n "$XCODE_DEV" ] || { echo "No usable Xcode installation found" >&2; exit 1; }
+          echo "DEVELOPER_DIR=$XCODE_DEV" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$XCODE_DEV" xcodebuild -version
+          DEVELOPER_DIR="$XCODE_DEV" xcrun --sdk iphoneos --show-sdk-version
+
+      - name: install tools
+        run: |
+          brew install llvm lld dtc mtools erofs-utils python@3.13 meson ninja pkg-config rustup-init cmake 2>/dev/null || \
+          brew install llvm lld dtc mtools erofs-utils meson ninja pkg-config cmake
+          echo "$(brew --prefix llvm)/bin:$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
+          python3 -m pip install --break-system-packages -q tomli edk2-pytool-extensions edk2-pytool-library || \
+          python3 -m pip install -q tomli edk2-pytool-extensions edk2-pytool-library || true
+
+      - name: resolve platform seed
+        id: seed
+        env:
+          INPUT_SEED: ${{ inputs.unique_chip_id }}
+        run: |
+          SEED="${INPUT_SEED:-0000000000000001}"
+          echo "seed=$SEED" >> "$GITHUB_OUTPUT"
+
+      - name: restore nuwa firmware cache
+        id: fw-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: device/.cache/firmware
+          key: nuwa-firmware-OS3.0.312.0-${{ hashFiles('device/scripts/extract-fuxi-firmware.py') }}
+
+      - name: restore xnu/fileset cache
+        id: xnu-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ env.WORK_DIR }}/tree/build/xnu
+            ${{ env.WORK_DIR }}/tree/build/corecrypto-2023
+            ${{ env.WORK_DIR }}/tree/build/libpthread-kernel
+            ${{ env.WORK_DIR }}/tree/build/availability
+            ${{ env.WORK_DIR }}/tree/.cache/libpthread-work
+            ${{ env.WORK_DIR }}/tree/.cache/fakeroot
+            ${{ env.WORK_DIR }}/tree/.cache/xnu-work
+          key: nuwa-xnu-16k-${{ hashFiles('device/configs/nuwa_defconfig', 'device/patches/xnu/**', 'device/os-profiles/ios-27.0.1-24A446-v57ap/profile.toml') }}
+
+      - name: fetch feeds and configure nuwa
+        working-directory: UniXNU
+        run: |
+          ./unixnu defconfig -D ../device nuwa_defconfig
+          ./unixnu fetch -D ../device
+          ./unixnu ipsw fetch -D ../device
+
+      - name: build firmware (UEFI 24GB + DTB)
+        working-directory: UniXNU
+        run: |
+          ./unixnu build firmware -D ../device --uefi ../uefi-nuwa --target DEBUG
+
+      - name: build kernel (Apple clang + fileset reference)
+        working-directory: UniXNU
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          JOBS: "4"
+        run: |
+          ./unixnu build kernel -D ../device --uefi ../uefi-nuwa --jobs 4
+
+      - name: build payload (optional)
+        if: inputs.mode == 'full-payload'
+        working-directory: UniXNU
+        env:
+          UNIXNU_UNIQUE_CHIP_ID: ${{ steps.seed.outputs.seed }}
+          UNIXNU_IOS_AIR_CACHE: ${{ inputs.ios_air_cache && '1' || '0' }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          ./unixnu build payload -D ../device --uefi ../uefi-nuwa --init-data
+
+      - name: save nuwa firmware cache
+        if: always() && steps.fw-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: device/.cache/firmware
+          key: nuwa-firmware-OS3.0.312.0-${{ hashFiles('device/scripts/extract-fuxi-firmware.py') }}
+
+      - name: save xnu cache
+        if: always() && steps.xnu-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ env.WORK_DIR }}/tree/build/xnu
+            ${{ env.WORK_DIR }}/tree/build/corecrypto-2023
+            ${{ env.WORK_DIR }}/tree/build/libpthread-kernel
+            ${{ env.WORK_DIR }}/tree/build/availability
+            ${{ env.WORK_DIR }}/tree/.cache/libpthread-work
+            ${{ env.WORK_DIR }}/tree/.cache/fakeroot
+            ${{ env.WORK_DIR }}/tree/.cache/xnu-work
+          key: nuwa-xnu-16k-${{ hashFiles('device/configs/nuwa_defconfig', 'device/patches/xnu/**', 'device/os-profiles/ios-27.0.1-24A446-v57ap/profile.toml') }}
+
+      - name: upload nuwa artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: nuwa-macos26-${{ inputs.mode }}-${{ github.run_id }}
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            uefi-nuwa/Build/nuwaPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd
+            ${{ env.WORK_DIR }}/tree/build/nuwa/nuwa.dtb
+            ${{ env.WORK_DIR }}/tree/build/xnu/fileset-reference/mach.release.bcm2837.unstripped.noctf
+            ${{ env.WORK_DIR }}/tree/build/xnu/fileset-reference/mach.release.bcm2837.unstripped.noctf.json
+            ${{ env.WORK_DIR }}/tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped.noctf
+            ${{ env.WORK_DIR }}/kernel/kernel.macho
+            ${{ env.WORK_DIR }}/kernel/kernel.map.json
+            ${{ env.WORK_DIR }}/payload/payload.img
+            ${{ env.WORK_DIR }}/boot/boot*.img
+
+      - name: upload logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nuwa-logs-${{ github.run_id }}
+          retention-days: 3
+          if-no-files-found: ignore
+          path: |
+            ${{ env.WORK_DIR }}/logs/**
+            ${{ env.WORK_DIR }}/kernel/kernel.failed.json
+            ${{ env.WORK_DIR }}/tree/build/xnu/fileset-reference/**/*.log

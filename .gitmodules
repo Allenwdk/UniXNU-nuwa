@@ -30,7 +30,7 @@
 	url = https://github.com/UniXNU/FuxiCamera.git
 [submodule "drivers/FuxiFtsTouch"]
 	path = drivers/FuxiFtsTouch
-	url = https://github.com/UniXNU/FuxiFtsTouch.git
+	url = https://github.com/Allenwdk/FuxiFtsTouch.git
 [submodule "drivers/QcomPmicHaptics"]
 	path = drivers/QcomPmicHaptics
 	url = https://github.com/UniXNU/QcomPmicHaptics.git
