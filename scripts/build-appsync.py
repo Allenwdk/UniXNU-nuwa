@@ -119,6 +119,15 @@ def build(unixnu, os_root, output, pagesize=16384):
             '-o', work / 'lib/UniXNUAppSync.dylib')
         sign(work / 'lib/UniXNUAppSync.dylib', 'org.unixnu.appsync', pagesize=pagesize)
 
+        # Build nuwa SpringBoard-only UI & display compatibility dylib (Phase 3).
+        nuwa_ui_src = Path(__file__).resolve().parent / 'NuwaUICompat.m'
+        nuwa_ui_dylib = '/usr/lib/libunixnu_nuwa_ui.dylib'
+        run('xcrun', 'clang', *flags, '-framework', 'CoreGraphics', '-dynamiclib',
+            nuwa_ui_src,
+            '-install_name', nuwa_ui_dylib,
+            '-o', work / 'lib/libunixnu_nuwa_ui.dylib')
+        sign(work / 'lib/libunixnu_nuwa_ui.dylib', 'org.unixnu.nuwa.uicompat', pagesize=pagesize)
+
         # Build static-dependency Procursus ldid library loaded by installd for offline bundle repair.
         signing = signer_mod.build(work / 'lib' / signer_mod.LIBRARY)
         sign(work / 'lib' / signer_mod.LIBRARY, 'org.unixnu.ldid', pagesize=pagesize)
@@ -156,7 +165,7 @@ def build(unixnu, os_root, output, pagesize=16384):
             originals[source] = dict(sha256=original_shas[source], entitlements_preserved=True)
 
         files = {}
-        for relative in ['lib/UniXNUAppSync.dylib', 'lib/' + signer_mod.LIBRARY, 'libexec/unixnu-appinst', *patched]:
+        for relative in ['lib/UniXNUAppSync.dylib', 'lib/libunixnu_nuwa_ui.dylib', 'lib/' + signer_mod.LIBRARY, 'libexec/unixnu-appinst', *patched]:
             path = work / relative
             files[relative] = dict(details(path), sha256=sha(path))
 

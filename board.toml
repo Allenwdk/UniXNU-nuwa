@@ -170,6 +170,18 @@ text_fixups = [
   # hardcoded mov w0, #1; ret -> mov w0, #0; ret so WeatherUI uses native sRGB (Adreno 740 has no HW XR10).
   "dyld_shared_cache_arm64e.28,39663e8,20008052,00008052",
   "dyld_shared_cache_arm64e.28,39663f0,20008052,00008052",
+  # nuwa (1440x3200 @3x): SpringBoardHome _SBHDisplayCornerRadiusForScreenType (screenType 0x1b/27 fallback)
+  # Redirect 0x1c4f7a6c0 -> 0x1c4f7a748 (b #0x1c4f7a748) and patch its exclusive __const slot 0x1c5341cd0
+  # from 44.67 pt (0x404655c28f5c28f6) -> 136/3 pt ≈ 45.3333 pt (0x4046aaaaaaaaaaab, exact 136 px @3x).
+  "dyld_shared_cache_arm64e.17,4b7a6c0,e809e8d2,22000014",
+  "dyld_shared_cache_arm64e.17,4f41cd0,f6285c8fc2554640,abaaaaaaaaaa4640",
+  # nuwa (1440x3200 @3x): SpringBoardUIServices -[SBUISystemApertureLayoutMetrics _minimumScreenEdgeInset]
+  # __TEXT,__const 14.0 pt (0x402c000000000002, 42 px) -> 28/3 pt (0x4022aaaaaaaaaaab, 28 px @3x; maxY = 46.0 pt = 138 px)
+  "dyld_shared_cache_arm64e.09,7a4b398,0200000000002c40,abaaaaaaaaaa2240",
+  # nuwa (1440x3200 @3x): QuartzCore CA::OGL::MetalContext (com.apple.coreanimation.framebuffer-surface)
+  # Skip legacy uncompressed setRotation:3 RT path (tbnz w8, #2, 0x184463d64 -> nop) so backboardd uses
+  # stock V57AP setRotation:0 shader rotation (fixes landscape 0-deg backdrop/live-scanout corruption).
+  "dyld_shared_cache_arm64e.01,4063b54,88101037,1f2003d5",
 ]
 # Static switches (owner-staged-apps, owner-dataprotect, uefi-watchdog, timebase-user, cs-lazy,
 # armcpu-edge, armcpu-psci-idle, wifi-aspm, native-ufs-ah8, vsync-fixed, boot-payload-release,
@@ -303,6 +315,11 @@ sleep-disabled = 1
 model = "V57AP"
 "artwork-display-gamut" = "sRGB"
 "baseband-chipset" = "mav25"
+# Stock V57AP /product strings read by libMobileGestalt (24A446).
+"compatible-device-fallback" = "iPhone17,1"
+"sub-product-type" = "iPhone18,3"
+"artwork-dynamic-displaymode" = "0"
+"compatible-app-variant" = "0"
 
 [adt.product.u32]
 "udid-version" = 2
@@ -310,10 +327,15 @@ model = "V57AP"
 "artwork-device-subtype" = 2622
 "ui-reachability" = 1
 "ui-pip" = 1
+# Stock V57AP /product display & Dynamic Island properties (verified in 24A446 libMobileGestalt & DeviceTree.v57ap.im4p).
+"island-notch-location" = 144
+"oled-display" = 1
+"large-format-phone" = 0
 
 [adt.product.bytes]
-# 39/1 (39.0 pt = 117 px @3x) physical bezel alignment for Xiaomi 13 Pro (nuwa) OLED (140 px @ 1440 -> 117.25 px @ 1206).
-"display-corner-radius" = "2700000001000000"
+# 136/3 (45.3333 pt = 136 px @3x, iOS continuous squircle tangent footprint ~207.9 px) for nuwa physical corner.
+# 24A446 libMobileGestalt (0x1af9f3c30) parses {uint32 num, uint32 den} and computes float(num)/float(den).
+"display-corner-radius" = "8800000003000000"
 
 [adt.buttons.string]
 compatible = "buttons"
