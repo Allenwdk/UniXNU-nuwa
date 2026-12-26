@@ -10,6 +10,11 @@
       "source_filename": "kiwi/phy_ucode20.elf",
       "sha256": "bab0d04bf693476d574e721296426e5701c3c6e96438e76ee63f0ab82ffd164f",
       "bytes": 299660
+    },
+    "qdss_cfg.bin": {
+      "source_filename": "kiwi/qdss_trace_config_v2.cfg",
+      "sha256": "78d6899c2f3ac733eb2d6d64d8a81dd4121377cfa367d6603b4dcfd93a56cdca",
+      "bytes": 4911
     }
   },
   "board_2": {
@@ -31,5 +36,5 @@
       "sha256": "26fc3ac9bebd438cd3d4731680c1cc6925cef5e7cadcb3a3e9b0986c900cd6d4"
     }
   },
-  "provenance": "Matched Xiaomi 13 Pro (nuwa) WCN7850 hw2.0 firmware set from OS3.0.312.0.WMBCNXM NON-HLOS.bin (amss20.bin WLAN.HMT.1.0.c2-00058.3, phy_ucode20.elf, bd_m3.elf, regdb_xiaomi.bin) verified by SHA-256."
+  "provenance": "Matched Xiaomi 13 Pro (nuwa) WCN7850 hw2.0 firmware set from OS3.0.312.0.WMBCNXM NON-HLOS.bin (amss20.bin WLAN.HMT.1.0.c2-00058.3, phy_ucode20.elf, qdss_trace_config_v2.cfg, bd_m3.elf, regdb_xiaomi.bin) verified by SHA-256."
 }

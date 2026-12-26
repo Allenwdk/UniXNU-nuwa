@@ -219,7 +219,7 @@ def main():
     shutil.rmtree(out / 'firmware', ignore_errors=True)
     (out / 'firmware').mkdir()
     for name, expected in firmware_manifest.items():
-        if name not in ('amss.bin', 'amss2.bin', 'm3.bin', 'board-2.bin'):
+        if name not in ('amss.bin', 'amss2.bin', 'm3.bin', 'board-2.bin', 'qdss_cfg.bin'):
             raise SystemExit('unsupported WCN7850 firmware name: ' + name)
         data = _stage_manifest_file(firmware_identity, firmware_source, name, expected)
         (out / 'firmware' / name).write_bytes(data)

@@ -46,6 +46,7 @@ PINNED_FILES = {
     'kiwi/phy_ucode20.elf': (299660, 'bab0d04bf693476d574e721296426e5701c3c6e96438e76ee63f0ab82ffd164f'),
     'kiwi/bd_m3.elf': (88728, 'c2758deed972b5ee52c425936b498f81e93458147ad69780688d0bfd75db5c06'),
     'kiwi/regdb_xiaomi.bin': (24278, '26fc3ac9bebd438cd3d4731680c1cc6925cef5e7cadcb3a3e9b0986c900cd6d4'),
+    'kiwi/qdss_trace_config_v2.cfg': (4911, '78d6899c2f3ac733eb2d6d64d8a81dd4121377cfa367d6603b4dcfd93a56cdca'),
 }
 
 SPARSE_MAGIC = 0xED26FF3A
