@@ -226,11 +226,14 @@ def _find_native_metal_dir(device: Path) -> Path | None:
 def build_native_metal(target, pagesize, device, os_root=None):
     out_dir = ROOT / f'build/native-metal-plugin-{target}'
     bundle = out_dir / 'NativeAdrenoMetal.bundle'
+    nm_dir = _find_native_metal_dir(device)
     args = [
         '--target', target,
         '--out', bundle,
         '--pagesize', str(pagesize),
     ]
+    if nm_dir is not None:
+        args += ['--source', nm_dir]
     ios_air_cache = os.environ.get('UNIXNU_IOS_AIR_CACHE', '1') == '1'
     if ios_air_cache and os_root is not None:
         args += ['--ios-air-cache', '--os-root', os_root]
@@ -243,7 +246,6 @@ def build_native_metal(target, pagesize, device, os_root=None):
         None,
     )
     if air_cache_dir is not None and any(air_cache_dir.rglob('*.nmir3')):
-        nm_dir = _find_native_metal_dir(device)
         pack_tool = nm_dir / 'cpp/air-to-nir/tools/pack_air_cache.py' if nm_dir else None
         if not pack_tool or not pack_tool.is_file():
             raise SystemExit(f'Missing NativeMetal pack_air_cache.py (nm_dir={nm_dir})')

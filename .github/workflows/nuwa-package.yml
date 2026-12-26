@@ -51,7 +51,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: UniXNU/NativeMetal
-          ref: 13fdbead63070f54d7f0a95dfbbac80874fc1c81
+          ref: 679481492799976ea50b0bf1bbc7a26344ac03ac
           path: NativeMetal
       - uses: actions/checkout@v4
         with:
