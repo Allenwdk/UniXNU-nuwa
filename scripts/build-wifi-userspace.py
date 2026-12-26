@@ -85,43 +85,73 @@ def _fetch_upstream(firmware_identity: dict, name: str) -> bytes:
         return response.read()
 
 
+def _matches(data: bytes, expected_bytes: int, expected_sha256: str) -> bool:
+    return len(data) == expected_bytes and hashlib.sha256(data).hexdigest() == expected_sha256
+
+
+def _load_local_firmware(rel_name: str, expected_bytes: int, expected_sha256: str, override_env: str = '') -> bytes:
+    env_path = os.environ.get(override_env, '').strip() if override_env else ''
+    candidates = ([Path(env_path).expanduser()] if env_path else []) + [
+        DEVICE / '.cache/firmware/nuwa' / rel_name,
+        DEVICE / '.cache/firmware/fuxi' / rel_name,
+    ]
+    found = next((p.resolve() for p in candidates if p.is_file()), None)
+    if found is None:
+        raise SystemExit(f"Missing nuwa WLAN firmware {rel_name} (checked: {[str(p) for p in candidates]})")
+    data = found.read_bytes()
+    if not _matches(data, expected_bytes, expected_sha256):
+        raise SystemExit(f"nuwa WLAN firmware differs from manifest: {found}")
+    return data
+
+
+def _stage_manifest_file(firmware_identity: dict, firmware_source: Path, name: str, expected: dict) -> bytes:
+    source = firmware_source / name
+    if source.is_file():
+        data = source.read_bytes()
+        if _matches(data, expected['bytes'], expected['sha256']):
+            return data
+        if 'source_filename' not in expected:
+            raise SystemExit(f'WCN7850 firmware differs from manifest: {name}')
+    if 'source_filename' in expected:
+        data = _load_local_firmware(expected['source_filename'], expected['bytes'], expected['sha256'])
+    else:
+        data = _fetch_upstream(firmware_identity, name)
+        if not _matches(data, expected['bytes'], expected['sha256']):
+            raise SystemExit(f'WCN7850 firmware differs from manifest: {name}')
+    _atomic_write(source, data)
+    return data
+
+
 def assemble_board2(firmware_identity: dict, firmware_source: Path) -> bytes:
     spec = firmware_identity['board_2']
     dest_cache = firmware_source / spec['name']
     cached_data = dest_cache.read_bytes() if dest_cache.is_file() else None
-    if cached_data is not None and len(cached_data) == spec['bytes'] and hashlib.sha256(cached_data).hexdigest() == spec['sha256']:
+    if cached_data is not None and _matches(cached_data, spec['bytes'], spec['sha256']):
         return cached_data
 
     bdf_spec = spec['bdf']
-    bdf_env = os.environ.get('NUWA_WLAN_BDF', '').strip()
-    candidates = ([Path(bdf_env).expanduser()] if bdf_env else []) + [
-        DEVICE / '.cache/firmware/nuwa' / bdf_spec['filename'],
-        DEVICE / '.cache/firmware/fuxi' / bdf_spec['filename'],
-    ]
-    bdf_path = next((p.resolve() for p in candidates if p.is_file()), None)
-    if bdf_path is None:
-        raise SystemExit(f"Missing nuwa WLAN BDF {bdf_spec['filename']} (checked: {[str(p) for p in candidates]})")
-    bdf = bdf_path.read_bytes()
-    if len(bdf) != bdf_spec['bytes'] or hashlib.sha256(bdf).hexdigest() != bdf_spec['sha256']:
-        raise SystemExit(f"nuwa WLAN BDF differs from manifest: {bdf_path}")
+    bdf = _load_local_firmware(bdf_spec['filename'], bdf_spec['bytes'], bdf_spec['sha256'], 'NUWA_WLAN_BDF')
 
-    reg_spec = spec['upstream_regdb']
-    upstream_cache = firmware_source / (reg_spec['filename'] + '.upstream')
-    if cached_data is not None and len(cached_data) == reg_spec['bytes'] and hashlib.sha256(cached_data).hexdigest() == reg_spec['sha256']:
-        upstream = cached_data
-    elif upstream_cache.is_file():
-        upstream = upstream_cache.read_bytes()
+    if 'regdb' in spec:
+        reg_spec = spec['regdb']
+        regdb = _load_local_firmware(reg_spec['filename'], reg_spec['bytes'], reg_spec['sha256'])
     else:
-        upstream = _fetch_upstream(firmware_identity, reg_spec['filename'])
-        if len(upstream) != reg_spec['bytes'] or hashlib.sha256(upstream).hexdigest() != reg_spec['sha256']:
+        reg_spec = spec['upstream_regdb']
+        upstream_cache = firmware_source / (reg_spec['filename'] + '.upstream')
+        if cached_data is not None and _matches(cached_data, reg_spec['bytes'], reg_spec['sha256']):
+            upstream = cached_data
+        elif upstream_cache.is_file():
+            upstream = upstream_cache.read_bytes()
+        else:
+            upstream = _fetch_upstream(firmware_identity, reg_spec['filename'])
+            if not _matches(upstream, reg_spec['bytes'], reg_spec['sha256']):
+                raise SystemExit(f"upstream WCN7850 {reg_spec['filename']} differs from manifest")
+            _atomic_write(upstream_cache, upstream)
+        if not _matches(upstream, reg_spec['bytes'], reg_spec['sha256']):
             raise SystemExit(f"upstream WCN7850 {reg_spec['filename']} differs from manifest")
-        _atomic_write(upstream_cache, upstream)
-    if len(upstream) != reg_spec['bytes'] or hashlib.sha256(upstream).hexdigest() != reg_spec['sha256']:
-        raise SystemExit(f"upstream WCN7850 {reg_spec['filename']} differs from manifest")
-
-    regdb = _extract_board2_entry(upstream, ATH12K_BD_IE_REGDB, reg_spec['regdb_name'])
-    if len(regdb) != reg_spec['regdb_bytes'] or hashlib.sha256(regdb).hexdigest() != reg_spec['regdb_sha256']:
-        raise SystemExit('extracted REGDB IE differs from manifest')
+        regdb = _extract_board2_entry(upstream, ATH12K_BD_IE_REGDB, reg_spec['regdb_name'])
+        if not _matches(regdb, reg_spec['regdb_bytes'], reg_spec['regdb_sha256']):
+            raise SystemExit('extracted REGDB IE differs from manifest')
 
     board_ie = _fw_ie(
         ATH12K_BD_IE_BOARD,
@@ -132,7 +162,7 @@ def assemble_board2(firmware_identity: dict, firmware_source: Path) -> bytes:
         _fw_ie(ATH12K_BD_IE_NAME, reg_spec['regdb_name'].encode('ascii')) + _fw_ie(ATH12K_BD_IE_DATA, regdb),
     )
     board2 = _pad4(ATH12K_BOARD_MAGIC) + board_ie + regdb_ie
-    if len(board2) != spec['bytes'] or hashlib.sha256(board2).hexdigest() != spec['sha256']:
+    if not _matches(board2, spec['bytes'], spec['sha256']):
         raise SystemExit(f"assembled {spec['name']} differs from manifest")
     _atomic_write(dest_cache, board2)
     return board2
@@ -191,15 +221,7 @@ def main():
     for name, expected in firmware_manifest.items():
         if name not in ('amss.bin', 'amss2.bin', 'm3.bin', 'board-2.bin'):
             raise SystemExit('unsupported WCN7850 firmware name: ' + name)
-        source = firmware_source / name
-        if source.is_file():
-            data = source.read_bytes()
-        else:
-            data = _fetch_upstream(firmware_identity, name)
-        if len(data) != expected['bytes'] or hashlib.sha256(data).hexdigest() != expected['sha256']:
-            raise SystemExit(f'WCN7850 firmware differs from manifest: {name}')
-        if not source.is_file():
-            _atomic_write(source, data)
+        data = _stage_manifest_file(firmware_identity, firmware_source, name, expected)
         (out / 'firmware' / name).write_bytes(data)
 
     if has_board2_spec:

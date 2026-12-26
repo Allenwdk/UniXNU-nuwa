@@ -1,21 +1,21 @@
 {
-  "repository": "https://gitlab.com/kernel-firmware/linux-firmware",
-  "revision": "a4ce85e98a33fa1021c31d1887fc2dffed27e8dd",
-  "directory": "ath12k/WCN7850/hw2.0",
+  "source": "nuwa OS3.0.312.0.WMBCNXM NON-HLOS.bin ::/image/kiwi/",
   "files": {
     "amss.bin": {
-      "sha256": "43aadfd3df887f27de74020273aee484bac6a31dd53068f91baf2a9b094d6a68",
-      "bytes": 6090816
+      "source_filename": "kiwi/amss20.bin",
+      "sha256": "cc25a432aa19e71e8503b424c9a52be952f6dd1d2f93f38f1ff754f748d97667",
+      "bytes": 5890112
     },
     "m3.bin": {
-      "sha256": "0e72f44df7defc269fe92dcea25d4d409046c04b77d41c510c52879b3dfc1055",
+      "source_filename": "kiwi/phy_ucode20.elf",
+      "sha256": "bab0d04bf693476d574e721296426e5701c3c6e96438e76ee63f0ab82ffd164f",
       "bytes": 299660
     }
   },
   "board_2": {
     "name": "board-2.bin",
-    "bytes": 113224,
-    "sha256": "4b15526e31d1620a2a596ee726455fb31d0aa7ba3c28d375038c3a60dac925dd",
+    "bytes": 113192,
+    "sha256": "9f8f518e481e846819ebbf6d84ae19d199c245f1ae3d232d0edc5cc4c463c4ab",
     "board_name": "bus=pci,vendor=17cb,device=1107,subsystem-vendor=17cb,subsystem-device=1107,qmi-chip-id=2,qmi-board-id=255",
     "bdf": {
       "source": "nuwa OS3.0.312.0.WMBCNXM NON-HLOS.bin ::/image/kiwi/bd_m3.elf",
@@ -23,14 +23,13 @@
       "bytes": 88728,
       "sha256": "c2758deed972b5ee52c425936b498f81e93458147ad69780688d0bfd75db5c06"
     },
-    "upstream_regdb": {
-      "filename": "board-2.bin",
-      "bytes": 2431968,
-      "sha256": "6a98237c743d864773a547e81e23f0c6dc721dcd7331926bee7381e2152e00fd",
+    "regdb": {
+      "source": "nuwa OS3.0.312.0.WMBCNXM NON-HLOS.bin ::/image/kiwi/regdb_xiaomi.bin",
+      "filename": "kiwi/regdb_xiaomi.bin",
       "regdb_name": "bus=pci",
-      "regdb_bytes": 24310,
-      "regdb_sha256": "ada3f31b2e57af3e7a9afd3eab7b26a8067a0132cbad3212e02bb3f1f218c459"
+      "bytes": 24278,
+      "sha256": "26fc3ac9bebd438cd3d4731680c1cc6925cef5e7cadcb3a3e9b0986c900cd6d4"
     }
   },
-  "provenance": "amss.bin, m3.bin, and the bus=pci REGDB IE come from public linux-firmware WCN7850 hw2.0 (c7-00108) verified by SHA-256; board-2.bin replaces the generic laptop BDF with Xiaomi 13 Pro (nuwa) bd_m3.elf from OS3.0.312.0.WMBCNXM."
+  "provenance": "Matched Xiaomi 13 Pro (nuwa) WCN7850 hw2.0 firmware set from OS3.0.312.0.WMBCNXM NON-HLOS.bin (amss20.bin WLAN.HMT.1.0.c2-00058.3, phy_ucode20.elf, bd_m3.elf, regdb_xiaomi.bin) verified by SHA-256."
 }

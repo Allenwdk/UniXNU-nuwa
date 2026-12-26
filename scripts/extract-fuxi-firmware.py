@@ -42,7 +42,10 @@ PINNED_FILES = {
     'gmu_gen70200.bin': (66844, '1a2a419c39046d3141fc5fed5aa7f971de2db40cc7a1d89693c3e26fad64dd98'),
     'qca/hmtbtfw20.tlv': (None, 'e757354efe4af4260b47ca98da9023e8d90120f3652e836dfb2b72c5d9fb2720'),
     'qca/hmtnv20.bin': (None, '8c54ce84da45b71d8d5ec4063cd3d508a4083e0dd0dfb9e11fb7baed383a51e4'),
+    'kiwi/amss20.bin': (5890112, 'cc25a432aa19e71e8503b424c9a52be952f6dd1d2f93f38f1ff754f748d97667'),
+    'kiwi/phy_ucode20.elf': (299660, 'bab0d04bf693476d574e721296426e5701c3c6e96438e76ee63f0ab82ffd164f'),
     'kiwi/bd_m3.elf': (88728, 'c2758deed972b5ee52c425936b498f81e93458147ad69780688d0bfd75db5c06'),
+    'kiwi/regdb_xiaomi.bin': (24278, '26fc3ac9bebd438cd3d4731680c1cc6925cef5e7cadcb3a3e9b0986c900cd6d4'),
 }
 
 SPARSE_MAGIC = 0xED26FF3A
