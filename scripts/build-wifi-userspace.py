@@ -8,12 +8,134 @@ from pathlib import Path
 import plistlib
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import urllib.request
 
 DEVICE = Path(__file__).resolve().parents[1]
+ATH12K_BOARD_MAGIC = b'QCA-ATH12K-BOARD\x00'
+ATH12K_BD_IE_BOARD = 0
+ATH12K_BD_IE_REGDB = 1
+ATH12K_BD_IE_NAME = 0
+ATH12K_BD_IE_DATA = 1
+
+
+def _pad4(data: bytes) -> bytes:
+    rem = len(data) % 4
+    return data if rem == 0 else data + b'\x00' * (4 - rem)
+
+
+def _fw_ie(ie_id: int, data: bytes) -> bytes:
+    return struct.pack('<II', ie_id, len(data)) + _pad4(data)
+
+
+def _extract_board2_entry(container: bytes, want_ie_id: int, want_name: str) -> bytes:
+    if not container.startswith(ATH12K_BOARD_MAGIC):
+        raise SystemExit('upstream board-2.bin missing QCA-ATH12K-BOARD magic')
+    pos = len(_pad4(ATH12K_BOARD_MAGIC))
+    want_bytes = want_name.encode('ascii')
+    while pos + 8 <= len(container):
+        ie_id, ie_len = struct.unpack_from('<II', container, pos)
+        pos += 8
+        aligned = (ie_len + 3) & ~3
+        if pos + aligned > len(container):
+            raise SystemExit('upstream board-2.bin truncated top-level IE')
+        payload = container[pos:pos + ie_len]
+        pos += aligned
+        if ie_id != want_ie_id:
+            continue
+        sp = 0
+        matched = False
+        while sp + 8 <= len(payload):
+            sid, slen = struct.unpack_from('<II', payload, sp)
+            sp += 8
+            saligned = (slen + 3) & ~3
+            if sp + saligned > len(payload):
+                raise SystemExit('upstream board-2.bin truncated sub-IE')
+            sdata = payload[sp:sp + slen]
+            sp += saligned
+            if sid == ATH12K_BD_IE_NAME and sdata == want_bytes:
+                matched = True
+            elif sid == ATH12K_BD_IE_DATA and matched:
+                return sdata
+    raise SystemExit(f'upstream board-2.bin missing entry ie={want_ie_id} name={want_name}')
+
+
+def _atomic_write(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.name + '.', delete=False) as cache:
+        temporary = Path(cache.name)
+        cache.write(data)
+    try:
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _fetch_upstream(firmware_identity: dict, name: str) -> bytes:
+    url = (
+        firmware_identity['repository'].rstrip('/') + '/-/raw/'
+        + firmware_identity['revision'] + '/'
+        + firmware_identity['directory'].strip('/') + '/' + name
+    )
+    req = urllib.request.Request(url, headers={'User-Agent': 'UniXNU-nuwa/1.0'})
+    with urllib.request.urlopen(req, timeout=120) as response:
+        return response.read()
+
+
+def assemble_board2(firmware_identity: dict, firmware_source: Path) -> bytes:
+    spec = firmware_identity['board_2']
+    dest_cache = firmware_source / spec['name']
+    cached_data = dest_cache.read_bytes() if dest_cache.is_file() else None
+    if cached_data is not None and len(cached_data) == spec['bytes'] and hashlib.sha256(cached_data).hexdigest() == spec['sha256']:
+        return cached_data
+
+    bdf_spec = spec['bdf']
+    bdf_env = os.environ.get('NUWA_WLAN_BDF', '').strip()
+    candidates = ([Path(bdf_env).expanduser()] if bdf_env else []) + [
+        DEVICE / '.cache/firmware/nuwa' / bdf_spec['filename'],
+        DEVICE / '.cache/firmware/fuxi' / bdf_spec['filename'],
+    ]
+    bdf_path = next((p.resolve() for p in candidates if p.is_file()), None)
+    if bdf_path is None:
+        raise SystemExit(f"Missing nuwa WLAN BDF {bdf_spec['filename']} (checked: {[str(p) for p in candidates]})")
+    bdf = bdf_path.read_bytes()
+    if len(bdf) != bdf_spec['bytes'] or hashlib.sha256(bdf).hexdigest() != bdf_spec['sha256']:
+        raise SystemExit(f"nuwa WLAN BDF differs from manifest: {bdf_path}")
+
+    reg_spec = spec['upstream_regdb']
+    upstream_cache = firmware_source / (reg_spec['filename'] + '.upstream')
+    if cached_data is not None and len(cached_data) == reg_spec['bytes'] and hashlib.sha256(cached_data).hexdigest() == reg_spec['sha256']:
+        upstream = cached_data
+    elif upstream_cache.is_file():
+        upstream = upstream_cache.read_bytes()
+    else:
+        upstream = _fetch_upstream(firmware_identity, reg_spec['filename'])
+        if len(upstream) != reg_spec['bytes'] or hashlib.sha256(upstream).hexdigest() != reg_spec['sha256']:
+            raise SystemExit(f"upstream WCN7850 {reg_spec['filename']} differs from manifest")
+        _atomic_write(upstream_cache, upstream)
+    if len(upstream) != reg_spec['bytes'] or hashlib.sha256(upstream).hexdigest() != reg_spec['sha256']:
+        raise SystemExit(f"upstream WCN7850 {reg_spec['filename']} differs from manifest")
+
+    regdb = _extract_board2_entry(upstream, ATH12K_BD_IE_REGDB, reg_spec['regdb_name'])
+    if len(regdb) != reg_spec['regdb_bytes'] or hashlib.sha256(regdb).hexdigest() != reg_spec['regdb_sha256']:
+        raise SystemExit('extracted REGDB IE differs from manifest')
+
+    board_ie = _fw_ie(
+        ATH12K_BD_IE_BOARD,
+        _fw_ie(ATH12K_BD_IE_NAME, spec['board_name'].encode('ascii')) + _fw_ie(ATH12K_BD_IE_DATA, bdf),
+    )
+    regdb_ie = _fw_ie(
+        ATH12K_BD_IE_REGDB,
+        _fw_ie(ATH12K_BD_IE_NAME, reg_spec['regdb_name'].encode('ascii')) + _fw_ie(ATH12K_BD_IE_DATA, regdb),
+    )
+    board2 = _pad4(ATH12K_BOARD_MAGIC) + board_ie + regdb_ie
+    if len(board2) != spec['bytes'] or hashlib.sha256(board2).hexdigest() != spec['sha256']:
+        raise SystemExit(f"assembled {spec['name']} differs from manifest")
+    _atomic_write(dest_cache, board2)
+    return board2
 
 
 def find_ath12k(explicit, unixnu):
@@ -59,7 +181,9 @@ def main():
     firmware_source = args.firmware.expanduser().resolve()
     firmware_identity = json.loads((DEVICE / 'firmware/wcn7850/manifest.json').read_text())
     firmware_manifest = firmware_identity['files']
-    if not {'amss.bin', 'm3.bin', 'board-2.bin'} <= firmware_manifest.keys():
+    has_board2_spec = 'board_2' in firmware_identity
+    required = {'amss.bin', 'm3.bin'} if has_board2_spec else {'amss.bin', 'm3.bin', 'board-2.bin'}
+    if not required <= firmware_manifest.keys():
         raise SystemExit('missing required WCN7850 firmware inputs in manifest')
 
     shutil.rmtree(out / 'firmware', ignore_errors=True)
@@ -71,26 +195,16 @@ def main():
         if source.is_file():
             data = source.read_bytes()
         else:
-            url = (
-                firmware_identity['repository'].rstrip('/') + '/-/raw/'
-                + firmware_identity['revision'] + '/'
-                + firmware_identity['directory'].strip('/') + '/' + name
-            )
-            req = urllib.request.Request(url, headers={'User-Agent': 'UniXNU-fuxi/1.0'})
-            with urllib.request.urlopen(req, timeout=120) as response:
-                data = response.read()
+            data = _fetch_upstream(firmware_identity, name)
         if len(data) != expected['bytes'] or hashlib.sha256(data).hexdigest() != expected['sha256']:
             raise SystemExit(f'WCN7850 firmware differs from manifest: {name}')
         if not source.is_file():
-            source.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(dir=source.parent, prefix=name + '.', delete=False) as cache:
-                temporary = Path(cache.name)
-                cache.write(data)
-            try:
-                os.replace(temporary, source)
-            finally:
-                temporary.unlink(missing_ok=True)
+            _atomic_write(source, data)
         (out / 'firmware' / name).write_bytes(data)
+
+    if has_board2_spec:
+        board2_data = assemble_board2(firmware_identity, firmware_source)
+        (out / 'firmware' / firmware_identity['board_2']['name']).write_bytes(board2_data)
 
     join = os.environ.get('UNIXNU_WIFI_JOIN')
     if join:
