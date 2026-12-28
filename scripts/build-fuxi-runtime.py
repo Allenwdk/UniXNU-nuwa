@@ -357,6 +357,9 @@ def build_stagedapps(device, work, pagesize):
         'com.apple.private.security.no-container': True,
         'com.apple.private.security.no-sandbox': True,
         'platform-application': True,
+        'com.apple.private.coreservices.can-force-database-save-for-testing': True,
+        'com.apple.private.coreservices.lsaw': True,
+        'com.apple.private.coreservices.canmaplsdatabase': True,
         'com.apple.private.MobileContainerManager.allowed': True,
         'com.apple.private.MobileContainerManager.otherIdLookup': True,
         'com.apple.private.security.container-manager': True,
@@ -800,7 +803,7 @@ def _build_with_mount(request, out, work, summary, pagesize, device, seed, data_
                 'compat': auth_res['compat'],
             }
 
-        # 3b. Staged system app install daemon (native SystemAppMigrator path).
+        # 3b. Staged system app install + LaunchServices cache readiness daemon.
         if addon is not None:
             staged = build_stagedapps(device, work, pagesize)
             candidate = work / 'stagedapps-addon.bin'
